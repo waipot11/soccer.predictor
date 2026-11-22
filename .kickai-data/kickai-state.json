@@ -1,14 +1,18 @@
 {
-  "updatedAt": "2026-11-19T01:49:38.933Z",
+  "updatedAt": "2026-11-22T01:44:07.445Z",
   "telegramConfig": {
     "isEnabled": true,
     "sendTimeThai": "06:30",
-    "botToken": "",
-    "chatId": "",
+    "botToken": "9074934698:AAH5MZ79bxRPfBf_UtTVO7mD_GfpWvwdFsw",
+    "chatId": "-1004307960489",
     "customWebhookUrl": "",
     "includeMarketComparison": true,
-    "lastSentDateKey": "20261119",
-    "lastSentAt": "2026-11-19T01:49:38.933Z"
+    "lastSentDateKey": "",
+    "lastRealSentDateKey": "",
+    "lastSimulatedDateKey": "",
+    "lastBlockedAlertDateKey": "20261122",
+    "lastBlockedReason": "NEEDS_LIVE_SYNC",
+    "lastErrorDetail": ""
   },
   "telegramLogs": [
     {

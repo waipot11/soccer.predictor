@@ -1,4 +1,4 @@
-import { ConsensusInstitute } from './types';
+import type { ConsensusInstitute } from './types.js';
 
 interface InstituteBlueprint {
   name: string;

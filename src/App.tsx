@@ -36,6 +36,7 @@ export default function App() {
   const [isSendingTelegramBanner, setIsSendingTelegramBanner] = useState<boolean>(false);
 
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [isSyncingReal, setIsSyncingReal] = useState<boolean>(false);
   const [isPosting, setIsPosting] = useState<boolean>(false);
@@ -113,17 +114,32 @@ export default function App() {
     }
   };
 
-  // Initial fetch from backend
+  // Initial fetch from backend (bounded with timeout & clear error state)
   const loadInitialData = async () => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 12000);
     try {
       setIsLoading(true);
+      setLoadError(null);
       const [todayRes, fbRes] = await Promise.all([
-        fetch('/api/football/today'),
-        fetch('/api/facebook/config'),
+        fetch('/api/football/today', { signal: controller.signal }),
+        fetch('/api/facebook/config', { signal: controller.signal }),
       ]);
+
+      if (!todayRes.ok || !fbRes.ok) {
+        const badRes = !todayRes.ok ? todayRes : fbRes;
+        const errBody = await badRes.text().catch(() => '');
+        throw new Error(
+          `API ตอบกลับ HTTP ${badRes.status} (${badRes.url.replace(window.location.origin, '')})${errBody ? ` — ${errBody.slice(0, 120)}` : ''}`
+        );
+      }
 
       const todayData = await todayRes.json();
       const fbData = await fbRes.json();
+
+      if (!todayData?.accumulator || !fbData?.config) {
+        throw new Error('ข้อมูล API ไม่สมบูรณ์ (ไม่พบ accumulator หรือ config จากเซิร์ฟเวอร์)');
+      }
 
       if (todayData.tip) {
         setCorrectScoreTip(todayData.tip);
@@ -148,10 +164,16 @@ export default function App() {
         setFbConfig(fbData.config);
         setLogs(fbData.logs || []);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error fetching initial data:', err);
-      showToast('ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ กรุณาลองใหม่อีกครั้ง', 'error');
+      const errMsg =
+        err?.name === 'AbortError'
+          ? 'เซิร์ฟเวอร์ตอบสนองช้าเกิน 12 วินาที (Request Timeout) — กรุณากดลองใหม่อีกครั้ง'
+          : err?.message || 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ API ได้';
+      setLoadError(errMsg);
+      showToast(errMsg, 'error');
     } finally {
+      clearTimeout(timeoutId);
       setIsLoading(false);
     }
   };
@@ -550,12 +572,39 @@ export default function App() {
   };
 
   if (isLoading || !accumulator || !fbConfig) {
+    const hasFailed = !isLoading && (Boolean(loadError) || !accumulator || !fbConfig);
     return (
-      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center text-white space-y-4">
-        <RefreshCw className="w-8 h-8 text-emerald-400 animate-spin" />
-        <div className="text-sm font-semibold tracking-wide text-slate-300">
-          กำลังโหลดข้อมูลตารางแข่งจริงและการคำนวณสกอร์ตรง AI...
-        </div>
+      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center text-white px-4">
+        {hasFailed ? (
+          <div className="max-w-md w-full rounded-2xl border border-rose-500/40 bg-slate-900 p-6 text-center space-y-4 shadow-2xl">
+            <div className="mx-auto w-12 h-12 rounded-full bg-rose-500/15 border border-rose-500/30 flex items-center justify-center">
+              <AlertTriangle className="w-6 h-6 text-rose-400" />
+            </div>
+            <div className="space-y-1.5">
+              <h2 className="text-base font-bold text-white">ไม่สามารถโหลดข้อมูลจากเซิร์ฟเวอร์ API ได้</h2>
+              <p className="text-xs text-rose-300 leading-relaxed break-words">
+                {loadError || 'API ตอบกลับไม่สมบูรณ์ กรุณาลองโหลดใหม่อีกครั้ง'}
+              </p>
+            </div>
+            <button
+              onClick={loadInitialData}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs transition-colors cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>โหลดข้อมูลใหม่อีกครั้ง</span>
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-col items-center space-y-4 text-center">
+            <RefreshCw className="w-8 h-8 text-emerald-400 animate-spin" />
+            <div className="text-sm font-semibold tracking-wide text-slate-300">
+              กำลังโหลดข้อมูลตารางแข่งจริงและการคำนวณสกอร์ตรง AI...
+            </div>
+            <div className="text-[11px] text-slate-500">
+              กำลังเชื่อมต่อ API (ไม่เกิน 12 วินาที)
+            </div>
+          </div>
+        )}
       </div>
     );
   }

@@ -45,7 +45,7 @@ export interface CorrectScoreMatrixItem {
   isSecondaryHedge?: boolean;
 }
 
-import { generate100Institutes } from './src/institutesData';
+import { generate100Institutes } from './src/institutesData.js';
 
 export interface ConsensusInstitute {
   id: string;
@@ -476,6 +476,7 @@ async function ensureKVHydrated(): Promise<void> {
       try {
         const res = await fetch(`${KV_REST_URL}/get/${KV_STATE_KEY}`, {
           headers: { Authorization: `Bearer ${KV_REST_TOKEN}` },
+          signal: AbortSignal.timeout(3000),
         });
         const data: any = await res.json().catch(() => null);
         if (data && data.result) {
@@ -531,6 +532,7 @@ function savePersistedState(): void {
         'Content-Type': 'application/json',
       },
       body: payloadJson,
+      signal: AbortSignal.timeout(3000),
     })
       .then(() => undefined)
       .catch((err) => {
@@ -3257,11 +3259,14 @@ async function checkAndTriggerDaily0630Telegram(
         };
       }
 
-      // If today has NEEDS_LIVE_SYNC, automatically attempt Gemini Google Search Grounding first!
+      // If today has NEEDS_LIVE_SYNC, automatically attempt Gemini Google Search Grounding (bounded to 15s)!
       if (currentVerificationSource === 'NEEDS_LIVE_SYNC') {
         try {
           console.log(`[Telegram Scheduler via ${source}] NEEDS_LIVE_SYNC detected for ${currentThaiDateInfo.dateKey} -> Attempting Gemini Search Grounding...`);
-          await groundMatchesForDateViaGemini(currentThaiDateInfo);
+          await Promise.race([
+            groundMatchesForDateViaGemini(currentThaiDateInfo),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 15000)),
+          ]);
         } catch (groundErr) {
           console.warn('[Telegram Scheduler] Auto-grounding attempt failed:', groundErr);
         }
@@ -3437,10 +3442,10 @@ if (!IS_VERCEL) {
 // 1. Get current Super Golden Tip, Qualified Real Pool, accumulator, and Telegram diagnostics
 app.get('/api/football/today', async (_req, res) => {
   autoRolloverIfExpired();
-  // On stateless Vercel without KV store, avoid duplicate Telegram messages on cold browser reloads;
-  // Vercel Cron (/api/cron) or persistent Redis/Node triggers automatic delivery cleanly.
-  if (!IS_VERCEL || HAS_KV_STORE) {
-    await checkAndTriggerDaily0630Telegram('API_TODAY').catch(() => null);
+  // NEVER block initial UI load waiting for Gemini Search Grounding or Telegram HTTP calls.
+  // Persistent Node triggers catch-up asynchronously; Vercel uses /api/cron.
+  if (!IS_VERCEL) {
+    checkAndTriggerDaily0630Telegram('API_TODAY').catch(() => null);
   }
   const telegramDiagnostics = buildTelegramDiagnostics();
   res.json({
