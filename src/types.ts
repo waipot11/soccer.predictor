@@ -340,11 +340,13 @@ export interface PostLog {
 
 export interface TelegramDiagnostics {
   code: 'SENT_TODAY' | 'WAITING' | 'MISSING_CREDENTIALS' | 'NEEDS_LIVE_SYNC' | 'TELEGRAM_API_ERROR' | 'DISABLED';
+  hostingPlatform?: 'VERCEL' | 'RENDER' | 'LOCAL_NODE';
+  hasKvStore?: boolean;
   isSentTodayReal: boolean;
   hasBotToken: boolean;
   hasChatId: boolean;
   hasWebhook: boolean;
-  credentialsSource: 'RENDER_ENV' | 'LOCAL_FILE_STATE' | 'NONE';
+  credentialsSource: 'SERVER_ENV' | 'RENDER_ENV' | 'LOCAL_FILE_STATE' | 'NONE';
   isEphemeralDataDir: boolean;
   isPastScheduledTimeThai: boolean;
   currentTimeThai: string;

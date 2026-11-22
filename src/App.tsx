@@ -624,7 +624,7 @@ export default function App() {
                 className="px-3 py-1.5 rounded-lg bg-slate-900 border border-rose-400/50 text-rose-100 hover:bg-slate-800 font-semibold transition-colors cursor-pointer flex items-center gap-1.5"
               >
                 <Settings className="w-3.5 h-3.5" />
-                <span>ตั้งค่า Token &amp; แก้ไข Render</span>
+                <span>ตั้งค่า Token &amp; Vercel Cron</span>
               </button>
               <button
                 onClick={handleToggleBrowserNotify}
@@ -638,7 +638,7 @@ export default function App() {
         </div>
       )}
 
-      {telegramDiagnostics && telegramDiagnostics.isSentTodayReal && (telegramDiagnostics.isEphemeralDataDir || telegramDiagnostics.credentialsSource !== 'RENDER_ENV') && (
+      {telegramDiagnostics && telegramDiagnostics.isSentTodayReal && (telegramDiagnostics.isEphemeralDataDir || (telegramDiagnostics.credentialsSource !== 'SERVER_ENV' && telegramDiagnostics.credentialsSource !== 'RENDER_ENV')) && (
         <div className="bg-amber-950/50 border-b border-amber-500/30 px-4 py-2 text-[11px]">
           <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-amber-200">
             <div className="flex items-center gap-2">
@@ -646,8 +646,8 @@ export default function App() {
               <span>
                 {telegramDiagnostics.reasonThai}
                 {telegramDiagnostics.isEphemeralDataDir
-                  ? ' · ข้อควรระวัง Render Free: พื้นที่ /tmp ล้างข้อมูลเมื่อหลับ ให้ใส่ TELEGRAM_BOT_TOKEN ใน Render ENV + UptimeRobot กันหลับด้วย'
-                  : ' · หากใช้ Render Free ควรใส่ Token ใน Environment Variables + ตั้ง UptimeRobot ยิง /api/health ทุก 5 นาทีเพื่อไม่ให้ดีเลย์จากเวลาหลับ'}
+                  ? ' · บน Vercel Serverless แนะนำใส่ TELEGRAM_BOT_TOKEN ใน Vercel ENV + (เลือกเพิ่ม Upstash Redis ฟรีใน Marketplace เพื่อเก็บสถานะข้ามรอบ)'
+                  : ' · ตั้งค่า Vercel Environment Variables + Vercel Cron (06:00 / 06:30 น.) ให้ส่งตรงเวลาอัตโนมัติ'}
               </span>
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -665,7 +665,7 @@ export default function App() {
                 }}
                 className="px-2.5 py-1 rounded bg-slate-900 border border-slate-700 text-slate-200 hover:bg-slate-800 font-semibold cursor-pointer"
               >
-                เช็คสถานะ Render / Bot
+                เช็คสถานะ Vercel / Bot
               </button>
             </div>
           </div>

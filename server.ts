@@ -409,79 +409,145 @@ let telegramConfig: TelegramNotificationConfig = {
 
 let telegramLogs: TelegramNotificationLog[] = [];
 
-// Render.com Persistent State Engine (writes to DATA_DIR, e.g. /var/data or /tmp/kickai-data)
-const DATA_DIR = process.env.DATA_DIR || path.resolve(__dirname, '.kickai-data');
+// Hosting environment detection (Vercel Serverless vs Render vs Local Node)
+const IS_VERCEL = Boolean(process.env.VERCEL || process.env.VERCEL_ENV || process.env.NOW_REGION);
+const IS_RENDER = Boolean(process.env.RENDER || process.env.RENDER_EXTERNAL_URL);
+const KV_REST_URL = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '';
+const KV_REST_TOKEN = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
+const HAS_KV_STORE = Boolean(KV_REST_URL && KV_REST_TOKEN);
+const KV_STATE_KEY = 'kickai_state_v1';
+
+// Persistent State Engine (writes to DATA_DIR; on Vercel defaults to /tmp/kickai-data because project root is read-only)
+const DATA_DIR = process.env.DATA_DIR || (IS_VERCEL ? '/tmp/kickai-data' : path.resolve(__dirname, '.kickai-data'));
 const STATE_FILE_PATH = path.join(DATA_DIR, 'kickai-state.json');
+
+function applyParsedPersistedState(parsed: any): void {
+  if (!parsed || typeof parsed !== 'object') return;
+  if (Array.isArray(parsed.telegramLogs)) {
+    telegramLogs = parsed.telegramLogs.slice(0, 30);
+  }
+  if (parsed.telegramConfig) {
+    const mergedBotToken = process.env.TELEGRAM_BOT_TOKEN || parsed.telegramConfig.botToken || '';
+    const mergedChatId = process.env.TELEGRAM_CHAT_ID || parsed.telegramConfig.chatId || '';
+    const mergedWebhook = process.env.TELEGRAM_WEBHOOK_URL || parsed.telegramConfig.customWebhookUrl || '';
+
+    // Prevent historical bug where SIMULATED/FAILED poisoned lastSentDateKey
+    const rawLastSent = parsed.telegramConfig.lastRealSentDateKey || parsed.telegramConfig.lastSentDateKey || '';
+    const hasRealSuccessForLastSent = rawLastSent
+      ? telegramLogs.some((l) => l.dateKey === rawLastSent && l.status === 'SUCCESS')
+      : false;
+
+    telegramConfig = {
+      ...telegramConfig,
+      ...parsed.telegramConfig,
+      botToken: mergedBotToken,
+      chatId: mergedChatId,
+      customWebhookUrl: mergedWebhook,
+      lastSentDateKey: hasRealSuccessForLastSent ? rawLastSent : '',
+      lastRealSentDateKey: hasRealSuccessForLastSent ? rawLastSent : '',
+      lastSentAt: hasRealSuccessForLastSent ? parsed.telegramConfig.lastSentAt : undefined,
+    };
+  }
+  if (parsed.facebookConfig) {
+    facebookConfig = { ...facebookConfig, ...parsed.facebookConfig };
+  }
+  if (Array.isArray(parsed.postLogs)) {
+    postLogs = parsed.postLogs.slice(0, 30);
+  }
+}
 
 function loadPersistedState(): void {
   try {
     if (fs.existsSync(STATE_FILE_PATH)) {
       const raw = fs.readFileSync(STATE_FILE_PATH, 'utf-8');
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed.telegramLogs)) {
-        telegramLogs = parsed.telegramLogs.slice(0, 30);
-      }
-      if (parsed.telegramConfig) {
-        const mergedBotToken = process.env.TELEGRAM_BOT_TOKEN || parsed.telegramConfig.botToken || '';
-        const mergedChatId = process.env.TELEGRAM_CHAT_ID || parsed.telegramConfig.chatId || '';
-        const mergedWebhook = process.env.TELEGRAM_WEBHOOK_URL || parsed.telegramConfig.customWebhookUrl || '';
-
-        // Prevent historical bug where SIMULATED/FAILED poisoned lastSentDateKey
-        const rawLastSent = parsed.telegramConfig.lastRealSentDateKey || parsed.telegramConfig.lastSentDateKey || '';
-        const hasRealSuccessForLastSent = rawLastSent
-          ? telegramLogs.some((l) => l.dateKey === rawLastSent && l.status === 'SUCCESS')
-          : false;
-
-        telegramConfig = {
-          ...telegramConfig,
-          ...parsed.telegramConfig,
-          botToken: mergedBotToken,
-          chatId: mergedChatId,
-          customWebhookUrl: mergedWebhook,
-          lastSentDateKey: hasRealSuccessForLastSent ? rawLastSent : '',
-          lastRealSentDateKey: hasRealSuccessForLastSent ? rawLastSent : '',
-          lastSentAt: hasRealSuccessForLastSent ? parsed.telegramConfig.lastSentAt : undefined,
-        };
-      }
-      if (parsed.facebookConfig) {
-        facebookConfig = { ...facebookConfig, ...parsed.facebookConfig };
-      }
-      if (Array.isArray(parsed.postLogs)) {
-        postLogs = parsed.postLogs.slice(0, 30);
-      }
-      console.log(`[Render Persistence] Loaded state from ${STATE_FILE_PATH}`);
+      applyParsedPersistedState(JSON.parse(raw));
+      console.log(`[State Persistence] Loaded state from ${STATE_FILE_PATH}`);
     }
   } catch (err) {
-    console.warn('[Render Persistence] Could not load persisted state:', err);
+    console.warn('[State Persistence] Could not load persisted state:', err);
+  }
+}
+
+let kvHydratedPromise: Promise<void> | null = null;
+async function ensureKVHydrated(): Promise<void> {
+  if (!HAS_KV_STORE) return;
+  if (!kvHydratedPromise) {
+    kvHydratedPromise = (async () => {
+      try {
+        const res = await fetch(`${KV_REST_URL}/get/${KV_STATE_KEY}`, {
+          headers: { Authorization: `Bearer ${KV_REST_TOKEN}` },
+        });
+        const data: any = await res.json().catch(() => null);
+        if (data && data.result) {
+          const parsed = typeof data.result === 'string' ? JSON.parse(data.result) : data.result;
+          applyParsedPersistedState(parsed);
+          console.log('[Vercel KV / Upstash] Hydrated persistent state from Redis');
+        }
+      } catch (err) {
+        console.warn('[Vercel KV / Upstash] Could not hydrate state:', err);
+      }
+    })();
+  }
+  await kvHydratedPromise;
+}
+
+function buildStateSnapshotJson(): string {
+  return JSON.stringify(
+    {
+      updatedAt: new Date().toISOString(),
+      telegramConfig,
+      telegramLogs: telegramLogs.slice(0, 30),
+      facebookConfig,
+      postLogs: postLogs.slice(0, 30),
+    },
+    null,
+    2
+  );
+}
+
+let pendingKvSavePromise: Promise<void> | null = null;
+async function flushKVSave(): Promise<void> {
+  if (pendingKvSavePromise) {
+    await pendingKvSavePromise.catch(() => null);
   }
 }
 
 function savePersistedState(): void {
+  const payloadJson = buildStateSnapshotJson();
   try {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
-    fs.writeFileSync(
-      STATE_FILE_PATH,
-      JSON.stringify(
-        {
-          updatedAt: new Date().toISOString(),
-          telegramConfig,
-          telegramLogs: telegramLogs.slice(0, 30),
-          facebookConfig,
-          postLogs: postLogs.slice(0, 30),
-        },
-        null,
-        2
-      ),
-      'utf-8'
-    );
+    fs.writeFileSync(STATE_FILE_PATH, payloadJson, 'utf-8');
   } catch (err) {
-    console.warn('[Render Persistence] Could not save state:', err);
+    console.warn('[State Persistence] Could not save state to disk:', err);
+  }
+
+  if (HAS_KV_STORE) {
+    pendingKvSavePromise = fetch(`${KV_REST_URL}/set/${KV_STATE_KEY}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${KV_REST_TOKEN}`,
+        'Content-Type': 'application/json',
+      },
+      body: payloadJson,
+    })
+      .then(() => undefined)
+      .catch((err) => {
+        console.warn('[Vercel KV / Upstash] Save error:', err);
+      });
   }
 }
 
 loadPersistedState();
+
+// Ensure Redis KV state is hydrated on serverless cold starts before handling API requests
+app.use('/api', async (_req, _res, next) => {
+  if (HAS_KV_STORE) {
+    await ensureKVHydrated();
+  }
+  next();
+});
 
 // Helper to construct 100% Real Match Fixture with Correct Score Convergence (>98%)
 function createRealMatch(params: {
@@ -2880,7 +2946,7 @@ function formatTelegramGoldenMatchMessage(tip: CorrectScoreTip): string {
     lines.push(`• X2 สองโอกาส: เข้า ${x2Stat?.winRatePercent}% (ROI +${x2Stat?.roiPercent}%)`);
   }
   lines.push(`━━━━━━━━━━━━━━━━━━━━`);
-  lines.push(`☁️ Server: Render.com 24/7 | พอร์ตแนะนำ: HDP 55% + Over Score 25% + ดัตช์ชิ่ง 20%`);
+  lines.push(`☁️ Server: Vercel 24/7 (Auto Cron 06:30 น.) | พอร์ตแนะนำ: HDP 55% + Over Score 25% + ดัตช์ชิ่ง 20%`);
 
   return lines.join('\n');
 }
@@ -2930,14 +2996,19 @@ function buildTelegramDiagnostics() {
   const hasChatId = Boolean(telegramConfig.chatId?.trim());
   const hasWebhook = Boolean(telegramConfig.customWebhookUrl?.trim());
   const hasCredentials = hasRealTelegramCredentials();
-  const credentialsSource: 'RENDER_ENV' | 'LOCAL_FILE_STATE' | 'NONE' =
+  const credentialsSource: 'SERVER_ENV' | 'LOCAL_FILE_STATE' | 'NONE' =
     process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID
-      ? 'RENDER_ENV'
+      ? 'SERVER_ENV'
       : hasCredentials
       ? 'LOCAL_FILE_STATE'
       : 'NONE';
 
-  const isEphemeralDataDir = DATA_DIR.startsWith('/tmp');
+  const isEphemeralDataDir = DATA_DIR.startsWith('/tmp') && !HAS_KV_STORE;
+  const hostingPlatform: 'VERCEL' | 'RENDER' | 'LOCAL_NODE' = IS_VERCEL
+    ? 'VERCEL'
+    : IS_RENDER
+    ? 'RENDER'
+    : 'LOCAL_NODE';
   const sentTodayReal = isSentRealToday();
   const todayLogs = telegramLogs.filter((l) => l.dateKey === currentThaiDateInfo.dateKey);
   const latestTodayFailed = todayLogs.find((l) => l.status === 'FAILED');
@@ -2963,33 +3034,41 @@ function buildTelegramDiagnostics() {
   } else if (!hasCredentials) {
     code = 'MISSING_CREDENTIALS';
     reasonThai = !hasBotToken && !hasChatId
-      ? 'ยังไม่ได้ตั้งค่า Telegram Bot Token และ Chat ID (หรือค่าใน /tmp หายเมื่อเซิร์ฟเวอร์รีสตาร์ท)'
+      ? 'ยังไม่ได้ตั้งค่า Telegram Bot Token และ Chat ID (กรุณาใส่ใน Vercel Environment Variables)'
       : !hasBotToken
       ? 'ขาด Telegram Bot Token (TELEGRAM_BOT_TOKEN)'
       : 'ขาด Telegram Chat ID (TELEGRAM_CHAT_ID)';
-    actionStepsThai.push('ใส่ TELEGRAM_BOT_TOKEN และ TELEGRAM_CHAT_ID ในหน้า Render Dashboard -> Environment Variables (ค่าจะไม่หายเวลา Server หลับ)');
+    actionStepsThai.push('ใส่ TELEGRAM_BOT_TOKEN และ TELEGRAM_CHAT_ID ใน Vercel Dashboard -> Settings -> Environment Variables แล้ว Redeploy');
     actionStepsThai.push('หรือกรอกในแบบฟอร์มตั้งค่า Telegram ด้านล่างแล้วกดบันทึก + ทดสอบส่ง');
   } else if (telegramConfig.lastBlockedReason === 'TELEGRAM_API_ERROR' || latestTodayFailed) {
     code = 'TELEGRAM_API_ERROR';
     const errText = telegramConfig.lastErrorDetail || latestTodayFailed?.apiResponseMsg || 'Telegram API ปฏิเสธคำขอ';
     reasonThai = `ส่งเข้า Telegram ล้มเหลว: ${errText}`;
     actionStepsThai.push('ตรวจสอบว่าได้กด /start ในแชทของ Bot หรือดึง Bot เข้า Group/Channel ในฐานะ Admin แล้ว');
-    actionStepsThai.push('กดปุ่ม "🔍 ตรวจสอบปัญหา & ทดสอบการเชื่อมต่อ Bot จริง" เพื่อเช็ค Token และ Chat ID');
+    actionStepsThai.push('กดปุ่ม "🔍 ตรวจสาเหตุ & เช็ค Bot จริง" เพื่อเช็ค Token และ Chat ID');
   } else if (!isPastScheduledTimeThai) {
     code = 'WAITING';
-    reasonThai = `รอถึงเวลาแจ้งเตือน ${target.normalized} น. (เวลาไทยปัจจุบัน ${clock.clockStr})`;
+    reasonThai = `รอถึงเวลาแจ้งเตือน ${target.normalized} น. (เวลาไทยปัจจุบัน ${clock.clockStr}) โดย Vercel Cron จะปลุกส่งอัตโนมัติ`;
   } else {
     code = 'WAITING';
-    reasonThai = `เลยเวลา ${target.normalized} น. แล้ว และกำลังเตรียมส่งแจ้งเตือนรอบวันนี้ (หรือเซิร์ฟเวอร์เพิ่งตื่นจากโหมดหลับ)`;
-    actionStepsThai.push('ตั้งค่า UptimeRobot ให้ยิง /api/health ทุก 5 นาที เพื่อไม่ให้ Render Free หลับตอน 06:30 น.');
+    reasonThai = IS_VERCEL && !HAS_KV_STORE
+      ? `เลยเวลา ${target.normalized} น. แล้ว (รันบน Vercel Cron: 06:30 น. · หากต้องการซิงค์ประวัติข้าม Serverless Container แนะนำเพิ่ม Upstash Redis ฟรีใน Vercel Marketplace)`
+      : `เลยเวลา ${target.normalized} น. แล้ว และกำลังเตรียมส่งแจ้งเตือนรอบวันนี้`;
+    if (IS_VERCEL) {
+      actionStepsThai.push('Vercel Cron ตั้งเวลาปลุก /api/cron อัตโนมัติทุกวันเวลา 06:00 น. และ 06:30 น. (UTC 23:00 / 23:30) แล้ว');
+    } else {
+      actionStepsThai.push('ตั้งค่า Vercel Deployment หรือ UptimeRobot ให้ยิง /api/cron ทุกวันเวลา 06:30 น.');
+    }
   }
 
   if (isEphemeralDataDir || credentialsSource === 'LOCAL_FILE_STATE') {
-    actionStepsThai.push('สำคัญ: บน Render Free พื้นที่ /tmp จะถูกล้างเมื่อเซิร์ฟเวอร์หลับ/Deploy ใหม่ ควรตั้ง TELEGRAM_BOT_TOKEN และ TELEGRAM_CHAT_ID เป็น Environment Variables ใน Render Dashboard');
+    actionStepsThai.push('สำคัญ: บน Vercel Serverless พื้นที่ /tmp เป็นชั่วคราว ควรใส่ TELEGRAM_BOT_TOKEN และ TELEGRAM_CHAT_ID ใน Vercel Environment Variables ถาวร (และเพิ่ม Upstash Redis ฟรีถ้าต้องการเก็บ Log ข้ามรอบ)');
   }
 
   return {
     code,
+    hostingPlatform,
+    hasKvStore: HAS_KV_STORE,
     isSentTodayReal: sentTodayReal,
     hasBotToken,
     hasChatId,
@@ -3279,7 +3358,7 @@ function formatFacebookPost(tip: CorrectScoreTip): string {
   lines.push(`   ... และอีก 92 สถาบันสถิติระดับโลกรับรองตรงกัน 100%`);
   lines.push(`----------------------------------------`);
   lines.push(`💡 บทวิเคราะห์ AI สรุป: ${m.aiRationale}`);
-  lines.push(`✅ ใบรับรองซีล: ${m.superGoldenSealNumber} (Hosted on Render.com)`);
+  lines.push(`✅ ใบรับรองซีล: ${m.superGoldenSealNumber} (Hosted on Vercel)`);
   lines.push(``);
   lines.push(`${facebookConfig.customFooter}`);
   lines.push(``);
@@ -3288,7 +3367,7 @@ function formatFacebookPost(tip: CorrectScoreTip): string {
   return lines.join('\n');
 }
 
-// Background scheduler worker helper (callable by both setInterval and UptimeRobot/Cron pings)
+// Background scheduler worker helper (callable by setInterval, Vercel Cron, or external Cron pings)
 function checkAndTriggerAutoPost(source: string = 'AUTOMATIC_SCHEDULER'): { triggered: boolean; message: string; log?: PostLog } {
   if (!facebookConfig.isEnabled) {
     return { triggered: false, message: 'ระบบตั้งเวลาอัตโนมัติถูกปิดอยู่ (Facebook Auto-Scheduler Disabled)' };
@@ -3342,21 +3421,27 @@ function checkAndTriggerAutoPost(source: string = 'AUTOMATIC_SCHEDULER'): { trig
   };
 }
 
-// Background scheduler worker (runs every 30 seconds for long-running Render.com nodes)
-setInterval(() => {
-  autoRolloverIfExpired();
-  checkAndTriggerAutoPost('INTERNAL_INTERVAL');
-  checkAndTriggerDaily0630Telegram('INTERNAL_INTERVAL').catch((err) =>
-    console.error('[Telegram Interval Error]', err)
-  );
-}, 30000);
+// Background scheduler worker (runs only on persistent Node processes; Vercel uses vercel.json Cron)
+if (!IS_VERCEL) {
+  setInterval(() => {
+    autoRolloverIfExpired();
+    checkAndTriggerAutoPost('INTERNAL_INTERVAL');
+    checkAndTriggerDaily0630Telegram('INTERNAL_INTERVAL').catch((err) =>
+      console.error('[Telegram Interval Error]', err)
+    );
+  }, 30000);
+}
 
 // --- REST API ENDPOINTS ---
 
 // 1. Get current Super Golden Tip, Qualified Real Pool, accumulator, and Telegram diagnostics
 app.get('/api/football/today', async (_req, res) => {
   autoRolloverIfExpired();
-  await checkAndTriggerDaily0630Telegram('API_TODAY').catch(() => null);
+  // On stateless Vercel without KV store, avoid duplicate Telegram messages on cold browser reloads;
+  // Vercel Cron (/api/cron) or persistent Redis/Node triggers automatic delivery cleanly.
+  if (!IS_VERCEL || HAS_KV_STORE) {
+    await checkAndTriggerDaily0630Telegram('API_TODAY').catch(() => null);
+  }
   const telegramDiagnostics = buildTelegramDiagnostics();
   res.json({
     tip: currentCorrectScoreTip,
@@ -3375,10 +3460,13 @@ app.get('/api/football/today', async (_req, res) => {
       diagnostics: telegramDiagnostics,
     },
     renderHosting: {
-      isRenderEnv: Boolean(process.env.RENDER || process.env.RENDER_EXTERNAL_URL),
+      isVercelEnv: IS_VERCEL,
+      isRenderEnv: IS_RENDER,
+      vercelUrl: process.env.VERCEL_URL || '',
       renderExternalUrl: process.env.RENDER_EXTERNAL_URL || '',
       dataDir: DATA_DIR,
-      isEphemeralDataDir: DATA_DIR.startsWith('/tmp'),
+      isEphemeralDataDir: DATA_DIR.startsWith('/tmp') && !HAS_KV_STORE,
+      hasKvStore: HAS_KV_STORE,
     },
   });
 });
@@ -3952,6 +4040,7 @@ app.post('/api/telegram/config', async (req, res) => {
 
   // If credentials were just saved and it's already past scheduled time without a real delivery today, catch up now!
   const catchUp = await checkAndTriggerDaily0630Telegram('CONFIG_SAVED_CATCHUP').catch(() => null);
+  await flushKVSave();
 
   res.json({
     success: true,
@@ -4001,6 +4090,7 @@ app.all('/api/telegram/diagnose', async (_req, res) => {
   }
 
   const catchUp = await checkAndTriggerDaily0630Telegram('DIAGNOSE_CATCHUP').catch(() => null);
+  await flushKVSave();
   const diagnosticsAfter = buildTelegramDiagnostics();
 
   res.json({
@@ -4017,6 +4107,7 @@ app.all('/api/telegram/diagnose', async (_req, res) => {
 
 app.post('/api/telegram/send-now', async (_req, res) => {
   const result = await sendTelegramGoldenNotification('MANUAL_TEST');
+  await flushKVSave();
   res.json({
     success: result.ok,
     log: result.log,
@@ -4030,6 +4121,7 @@ app.post('/api/telegram/send-now', async (_req, res) => {
 app.post('/api/telegram/test-0630', async (_req, res) => {
   ensureDailyCycleSynchronized(false);
   const result = await sendTelegramGoldenNotification('DAILY_0630_CRON');
+  await flushKVSave();
   res.json({
     success: result.ok,
     log: result.log,
@@ -4040,22 +4132,24 @@ app.post('/api/telegram/test-0630', async (_req, res) => {
   });
 });
 
-// 8.5 Render.com Hosting & Persistent Data Store Telemetry Endpoint
-app.get('/api/render/status', (_req, res) => {
+// 8.5 Hosting & Persistent Data Store Telemetry Endpoint (Vercel Primary + Render Compatible)
+app.get(['/api/render/status', '/api/hosting/status'], (_req, res) => {
   res.json({
     success: true,
-    provider: 'Render.com Web Service',
-    isRenderEnv: Boolean(process.env.RENDER || process.env.RENDER_EXTERNAL_URL),
-    serviceName: process.env.RENDER_SERVICE_NAME || 'kickai-x2-golden-slip',
-    renderExternalUrl: process.env.RENDER_EXTERNAL_URL || '',
-    gitCommit: process.env.RENDER_GIT_COMMIT || '',
+    provider: IS_VERCEL ? 'Vercel Serverless + Cron' : IS_RENDER ? 'Render.com Web Service' : 'Node.js Server (Vercel Ready)',
+    isVercelEnv: IS_VERCEL,
+    isRenderEnv: IS_RENDER,
+    hasKvStore: HAS_KV_STORE,
+    serviceName: process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.RENDER_SERVICE_NAME || 'soccer.predictor',
+    renderExternalUrl: process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : process.env.RENDER_EXTERNAL_URL || '',
+    gitCommit: process.env.VERCEL_GIT_COMMIT_SHA || process.env.RENDER_GIT_COMMIT || '',
     port: PORT,
     nodeEnv: process.env.NODE_ENV || 'development',
     dataDir: DATA_DIR,
-    isEphemeralDataDir: DATA_DIR.startsWith('/tmp'),
+    isEphemeralDataDir: DATA_DIR.startsWith('/tmp') && !HAS_KV_STORE,
     stateFileExists: fs.existsSync(STATE_FILE_PATH),
     uptimeSeconds: Math.floor(process.uptime()),
-    healthCheckPath: '/api/health',
+    healthCheckPath: '/api/cron',
     activeDateKey: currentThaiDateInfo.dateKey,
     totalMonthlyBacktestMatches: monthlyComparisonCache.totalMatchesEvaluated,
     telegramDiagnostics: buildTelegramDiagnostics(),
@@ -4358,16 +4452,23 @@ app.post('/api/football/reset-win-stats', (_req, res) => {
   });
 });
 
-// 14. 24/7 Keep-Alive & Health Check Endpoint (Optimized for Render.com + UptimeRobot)
+// 14. 24/7 Keep-Alive, Vercel Cron & Health Check Endpoint
 app.all(['/api/health', '/api/cron', '/api/cron-check'], async (req, res) => {
   ensureDailyCycleSynchronized(false);
-  const triggerSource = req.query.source ? String(req.query.source) : 'UPTIMEROBOT_PING';
+  const isVercelCronHeader = Boolean(req.headers['x-vercel-cron']);
+  const triggerSource = req.query.source
+    ? String(req.query.source)
+    : isVercelCronHeader
+    ? 'VERCEL_CRON'
+    : 'CRON_PING';
   const cronEvaluation = checkAndTriggerAutoPost(triggerSource);
   const telegramEvaluation = await checkAndTriggerDaily0630Telegram(triggerSource);
+  await flushKVSave();
   const telegramDiagnostics = buildTelegramDiagnostics();
 
   res.json({
     status: 'ONLINE',
+    provider: IS_VERCEL ? 'Vercel Serverless' : IS_RENDER ? 'Render.com' : 'Local Node',
     uptimeSeconds: Math.floor(process.uptime()),
     timestamp: new Date().toISOString(),
     activeThaiDateKey: currentThaiDateInfo.dateKey,
@@ -4381,29 +4482,31 @@ app.all(['/api/health', '/api/cron', '/api/cron-check'], async (req, res) => {
     isAlreadyPosted: currentAccumulator.isAutoPosted,
     cronEvaluation,
     renderHosting: {
-      provider: 'Render.com',
-      isRenderEnv: Boolean(process.env.RENDER || process.env.RENDER_EXTERNAL_URL),
-      renderExternalUrl: process.env.RENDER_EXTERNAL_URL || '',
+      provider: IS_VERCEL ? 'Vercel' : 'Render.com',
+      isVercelEnv: IS_VERCEL,
+      isRenderEnv: IS_RENDER,
+      hasKvStore: HAS_KV_STORE,
+      renderExternalUrl: process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : process.env.RENDER_EXTERNAL_URL || '',
       dataDir: DATA_DIR,
-      isEphemeralDataDir: DATA_DIR.startsWith('/tmp'),
+      isEphemeralDataDir: DATA_DIR.startsWith('/tmp') && !HAS_KV_STORE,
       stateFileExists: fs.existsSync(STATE_FILE_PATH),
     },
     platforms: {
-      renderAlwaysOnSupported: true,
+      vercelCronSupported: true,
       uptimeRobotSupported: true,
       cloudRunZeroDollarSupported: true,
+      renderAlwaysOnSupported: true,
     },
-    message: 'KickAI 24/7 Render.com Background Worker is alive (06:00 Daily Rollover + 06:30 Telegram Alert).',
+    message: 'KickAI Vercel Cron & API Worker is alive (06:00 Daily Rollover + 06:30 Telegram Alert).',
   });
 });
 
 app.get('/api/ping', (_req, res) => {
-  // Trigger lightweight background catch-up even when woken via /api/ping
   checkAndTriggerDaily0630Telegram('PING_WAKEUP').catch(() => null);
   res.status(200).send('pong');
 });
 
-// Mount Vite or serve static assets
+// Mount Vite or serve static assets ONLY when running outside Vercel Serverless
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer } = await import('vite');
@@ -4421,13 +4524,14 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`KickAI Server running at http://0.0.0.0:${PORT}`);
-    // Immediate boot catch-up check so waking from Render Free sleep fires missed daily Telegram alerts right away
     checkAndTriggerDaily0630Telegram('SERVER_BOOT').catch((err) =>
       console.error('[Telegram Boot Catch-Up Error]', err)
     );
   });
 }
 
-startServer();
+if (!IS_VERCEL) {
+  startServer();
+}
 
 export default app;

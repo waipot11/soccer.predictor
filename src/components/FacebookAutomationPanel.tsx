@@ -88,10 +88,12 @@ export const FacebookAutomationPanel: React.FC<FacebookAutomationPanelProps> = (
   const [isCheckingHealth, setIsCheckingHealth] = useState<boolean>(false);
   const [healthCopied, setHealthCopied] = useState<boolean>(false);
   const [show247Guide, setShow247Guide] = useState<boolean>(true);
-  const [selected247Tab, setSelected247Tab] = useState<'render' | 'uptimerobot' | 'cloudrun' | 'vercel'>('render');
+  const [selected247Tab, setSelected247Tab] = useState<'vercel' | 'uptimerobot' | 'render' | 'cloudrun'>('vercel');
   const [renderStatus, setRenderStatus] = useState<{
     provider: string;
+    isVercelEnv?: boolean;
     isRenderEnv: boolean;
+    hasKvStore?: boolean;
     serviceName: string;
     renderExternalUrl: string;
     port: number;
@@ -123,7 +125,7 @@ export const FacebookAutomationPanel: React.FC<FacebookAutomationPanelProps> = (
   const [telegramBannerMsg, setTelegramBannerMsg] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   const [telegramPreviewCopied, setTelegramPreviewCopied] = useState<boolean>(false);
 
-  const pingUrl = typeof window !== 'undefined' ? `${window.location.origin}/api/health` : '/api/health';
+  const pingUrl = typeof window !== 'undefined' ? `${window.location.origin}/api/cron` : '/api/cron';
 
   const fetchTelegramConfig = async () => {
     try {
@@ -544,8 +546,11 @@ ${config.hashtags.join(' ')}`;
               <span className={`px-2 py-0.5 rounded border ${telegramDiagnostics.hasChatId ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300' : 'bg-rose-500/20 border-rose-500/40 text-rose-300'}`}>
                 Chat ID: {telegramDiagnostics.hasChatId ? 'มีค่าแล้ว' : 'ไม่มีค่า!'}
               </span>
-              <span className={`px-2 py-0.5 rounded border ${telegramDiagnostics.credentialsSource === 'RENDER_ENV' ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300' : 'bg-amber-500/15 border-amber-500/40 text-amber-200'}`}>
-                แหล่งเก็บ Token: {telegramDiagnostics.credentialsSource === 'RENDER_ENV' ? 'Render ENV (ถาวร)' : telegramDiagnostics.credentialsSource === 'LOCAL_FILE_STATE' ? 'ไฟล์ state (เสี่ยงหายบน Render /tmp)' : 'ยังไม่ตั้งค่า'}
+              <span className={`px-2 py-0.5 rounded border ${(telegramDiagnostics.credentialsSource === 'SERVER_ENV' || telegramDiagnostics.credentialsSource === 'RENDER_ENV') ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300' : 'bg-amber-500/15 border-amber-500/40 text-amber-200'}`}>
+                แหล่งเก็บ Token: {(telegramDiagnostics.credentialsSource === 'SERVER_ENV' || telegramDiagnostics.credentialsSource === 'RENDER_ENV') ? 'Vercel ENV (ถาวร)' : telegramDiagnostics.credentialsSource === 'LOCAL_FILE_STATE' ? 'ไฟล์ state (เสี่ยงหายบน /tmp)' : 'ยังไม่ตั้งค่า'}
+              </span>
+              <span className={`px-2 py-0.5 rounded border ${telegramDiagnostics.hasKvStore ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300' : 'bg-slate-800 border-slate-700 text-slate-300'}`}>
+                Redis KV: {telegramDiagnostics.hasKvStore ? 'เชื่อมต่อแล้ว ✅' : 'ยังไม่เชื่อม (ใช้ Vercel Cron + ENV)'}
               </span>
             </div>
             {telegramDiagnostics.actionStepsThai.length > 0 && (
@@ -714,8 +719,10 @@ ${config.hashtags.join(' ')}`;
                   <span>ประวัติการส่งแจ้งเตือน Telegram ({telegramLogs.length} รายการ)</span>
                 </span>
                 <span className="text-[10px] text-amber-300">
-                  {telegramDiagnostics?.isEphemeralDataDir
-                    ? '⚠️ /tmp ชั่วคราว (ตั้ง Render ENV เพื่อไม่ให้หาย)'
+                  {telegramDiagnostics?.hasKvStore
+                    ? '✅ เก็บถาวรบน Upstash / Vercel KV'
+                    : telegramDiagnostics?.isEphemeralDataDir
+                    ? '⚠️ /tmp ชั่วคราว (ตั้ง Vercel ENV เพื่อไม่ให้หาย)'
                     : 'บันทึกลง Data Directory'}
                 </span>
               </div>
@@ -723,7 +730,7 @@ ${config.hashtags.join(' ')}`;
               <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
                 {telegramLogs.length === 0 ? (
                   <div className="text-[11px] text-slate-500 py-3 text-center">
-                    ยังไม่มีประวัติการส่ง Telegram กดปุ่ม &quot;จำลองรอบ 06:30 น.&quot; หรือ &quot;ส่งโพย X2 เข้า Telegram ทันที&quot; เพื่อทดสอบ
+                    ยังไม่มีประวัติการส่ง Telegram กดปุ่ม &quot;ทดสอบรอบแจ้งเตือน&quot; หรือ &quot;ส่งโพยเข้า Telegram ทันที&quot; เพื่อทดสอบ
                   </div>
                 ) : (
                   telegramLogs.map((l) => (
@@ -767,32 +774,29 @@ ${config.hashtags.join(' ')}`;
         </div>
       </div>
 
-      {/* Render.com Hosting & Persistent Data Store + 24/7 Keep-Alive Center */}
-      <div className="rounded-xl border border-purple-500/40 bg-gradient-to-br from-slate-900 via-slate-900 to-purple-950/25 p-5 shadow-lg space-y-4">
+      {/* Vercel Serverless + Vercel Cron Hosting Center (Primary Hosting) */}
+      <div className="rounded-xl border border-emerald-500/40 bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950/25 p-5 shadow-lg space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-purple-500/20 border border-purple-500/40 flex items-center justify-center shrink-0">
-              <Database className="w-4 h-4 text-purple-400" />
+            <div className="w-8 h-8 rounded-lg bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center shrink-0">
+              <Zap className="w-4 h-4 text-emerald-400" />
             </div>
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="text-sm sm:text-base font-bold text-white">
-                  ศูนย์ย้ายข้อมูลและโฮสต์บน Render.com 24 ชม. (Render Persistent Data &amp; Keep-Alive)
+                  ศูนย์โฮสต์และตั้งเวลาแจ้งเตือนอัตโนมัติบน Vercel (Vercel Serverless + Vercel Cron 06:30 น.)
                 </h3>
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300 border border-purple-500/30">
-                  RENDER.COM READY
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                  VERCEL READY · ไม่ถูก Suspend 750 ชม.
                 </span>
                 {renderStatus && (
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                    ● {renderStatus.stateFileExists ? 'DATA PERSISTED' : 'LIVE STORE'} ({healthInfo?.uptimeSeconds ?? renderStatus.uptimeSeconds}s)
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/30">
+                    ● {renderStatus.isVercelEnv ? 'LIVE ON VERCEL' : 'SERVERLESS READY'} ({healthInfo?.uptimeSeconds ?? renderStatus.uptimeSeconds}s)
                   </span>
                 )}
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                {renderStatus?.dataDir?.startsWith('/tmp')
-                  ? <>⚠️ Render Free ใช้ <code className="text-amber-300 bg-slate-950 px-1 rounded">{renderStatus.dataDir}</code> ซึ่งถูกล้างเมื่อเซิร์ฟเวอร์หลับ/รีสตาร์ท — กรุณาตั้ง <code className="text-emerald-300">TELEGRAM_BOT_TOKEN</code> &amp; <code className="text-emerald-300">TELEGRAM_CHAT_ID</code> ใน Render ENV และใช้ UptimeRobot ปิง <code className="text-sky-300">/api/health</code> ทุก 5 นาที</>
-                  : <>ไฟล์ <code className="text-purple-300 bg-slate-950 px-1 rounded">render.yaml</code> + เก็บสถานะที่ <code className="text-sky-300 bg-slate-950 px-1 rounded">{renderStatus?.dataDir || '/tmp/kickai-data'}</code></>
-                }
+                ตั้งค่าไฟล์ <code className="text-emerald-300 bg-slate-950 px-1 rounded">vercel.json</code> + <code className="text-emerald-300 bg-slate-950 px-1 rounded">api/index.ts</code> พร้อม <strong className="text-white">Vercel Cron</strong> ปลุกส่ง 06:00 น. และ 06:30 น. เวลาไทยฟรีทุกวัน (ไม่ต้องกลัวโควต้า 750 ชม. เต็มแบบ Render)
               </p>
             </div>
           </div>
@@ -801,46 +805,50 @@ ${config.hashtags.join(' ')}`;
             <button
               onClick={checkHealth}
               disabled={isCheckingHealth}
-              className="text-xs px-3 py-1.5 rounded-lg bg-purple-500/15 border border-purple-500/30 text-purple-300 hover:bg-purple-500/25 transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+              className="text-xs px-3 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/25 transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
             >
-              <Activity className={`w-3.5 h-3.5 text-purple-400 ${isCheckingHealth ? 'animate-spin' : ''}`} />
-              <span>{isCheckingHealth ? 'กำลังเช็ค...' : 'ตรวจสอบสถานะ Render & Disk'}</span>
+              <Activity className={`w-3.5 h-3.5 text-emerald-400 ${isCheckingHealth ? 'animate-spin' : ''}`} />
+              <span>{isCheckingHealth ? 'กำลังเช็ค...' : 'ตรวจสอบสถานะ Vercel & API'}</span>
             </button>
 
             <button
               onClick={() => setShow247Guide(!show247Guide)}
               className="text-xs px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-800 text-slate-300 hover:text-white transition-colors cursor-pointer"
             >
-              <span>{show247Guide ? 'ย่อสรุป' : 'เปิดดูคู่มือ Render.com'}</span>
+              <span>{show247Guide ? 'ย่อสรุป' : 'เปิดดูคู่มือ Vercel'}</span>
             </button>
           </div>
         </div>
 
         {show247Guide && (
           <div className="space-y-4 pt-1 animate-in fade-in duration-200">
-            {/* Live Render Telemetry Row */}
+            {/* Live Hosting Telemetry Row */}
             {renderStatus && (
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
                 <div className="p-3 rounded-lg bg-slate-950/80 border border-slate-800">
-                  <div className="text-[10px] text-slate-400">Platform &amp; Service</div>
-                  <div className="font-bold text-purple-300 mt-0.5 truncate">{renderStatus.provider}</div>
+                  <div className="text-[10px] text-slate-400">Platform &amp; Runtime</div>
+                  <div className="font-bold text-emerald-300 mt-0.5 truncate">{renderStatus.provider}</div>
                   <div className="text-[10px] font-mono text-slate-500 truncate">{renderStatus.serviceName}</div>
                 </div>
                 <div className="p-3 rounded-lg bg-slate-950/80 border border-slate-800">
                   <div className="text-[10px] text-slate-400 flex items-center gap-1">
-                    <HardDrive className="w-3 h-3 text-emerald-400" />
-                    <span>Render Data Directory</span>
+                    <HardDrive className="w-3 h-3 text-sky-400" />
+                    <span>State &amp; KV Storage</span>
                   </div>
-                  <div className="font-bold text-emerald-300 font-mono mt-0.5 truncate">{renderStatus.dataDir}</div>
+                  <div className="font-bold text-sky-300 font-mono mt-0.5 truncate">
+                    {renderStatus.hasKvStore ? 'Upstash Redis KV ✅' : renderStatus.dataDir}
+                  </div>
                   <div className="text-[10px] text-slate-400">
-                    ไฟล์ข้อมูล: {renderStatus.stateFileExists ? '✅ บันทึกแล้ว (kickai-state.json)' : '⏳ รอการบันทึกรอบแรก'}
+                    {renderStatus.hasKvStore
+                      ? 'เก็บ Token & Log ข้าม Container ถาวร'
+                      : 'ใช้ ENV Variables บน Vercel (ไม่หาย)'}
                   </div>
                 </div>
                 <div className="p-3 rounded-lg bg-slate-950/80 border border-slate-800">
-                  <div className="text-[10px] text-slate-400">โหมดสภาพแวดล้อม &amp; พอร์ต</div>
-                  <div className="font-bold text-white font-mono mt-0.5">PORT {renderStatus.port} · {renderStatus.nodeEnv}</div>
+                  <div className="text-[10px] text-slate-400">โหมดสภาพแวดล้อม &amp; Cron</div>
+                  <div className="font-bold text-white font-mono mt-0.5">{renderStatus.nodeEnv} · 06:00 / 06:30</div>
                   <div className="text-[10px] text-slate-400">
-                    {renderStatus.isRenderEnv ? '🟢 รันอยู่บน Render Cloud จริง' : '🔧 โหมด Preview (พร้อม Deploy ขึ้น Render)'}
+                    {renderStatus.isVercelEnv ? '🟢 รันอยู่บน Vercel Production จริง' : '🔧 Preview (พร้อม Deploy ขึ้น Vercel)'}
                   </div>
                 </div>
                 <div className="p-3 rounded-lg bg-slate-950/80 border border-slate-800">
@@ -855,13 +863,13 @@ ${config.hashtags.join(' ')}`;
             <div className="p-3.5 rounded-lg bg-slate-950/70 border border-slate-800 space-y-2">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
-                  <Server className="w-3.5 h-3.5 text-purple-400" />
-                  <span>Render Health Check &amp; UptimeRobot URL (ปลุกเซิร์ฟเวอร์ + ทริกเกอร์บอท 06:00 / 06:30 น. อัตโนมัติ):</span>
+                  <Server className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Vercel Cron &amp; External Cron Trigger URL (ใช้ปลุกอัปเดต 06:00 น. และส่ง Telegram 06:30 น.):</span>
                 </div>
                 <div className="flex items-center gap-2">
                   <button
                     onClick={copyPingUrl}
-                    className="self-start sm:self-auto text-xs px-2.5 py-1 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30 hover:bg-purple-500/30 transition-colors cursor-pointer flex items-center gap-1 font-semibold"
+                    className="self-start sm:self-auto text-xs px-2.5 py-1 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/30 transition-colors cursor-pointer flex items-center gap-1 font-semibold"
                   >
                     {healthCopied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                     <span>{healthCopied ? 'คัดลอกสำเร็จ!' : 'คัดลอก URL'}</span>
@@ -871,22 +879,22 @@ ${config.hashtags.join(' ')}`;
 
               <div className="p-2 rounded bg-slate-900 border border-slate-800/80 font-mono text-xs text-sky-300 break-all select-all flex items-center justify-between">
                 <span>{pingUrl}</span>
-                <span className="text-[10px] text-slate-400 font-sans ml-2 shrink-0">(นำไปใส่ใน UptimeRobot ทุก 5 นาที)</span>
+                <span className="text-[10px] text-slate-400 font-sans ml-2 shrink-0">(Vercel Cron ทำงานอัตโนมัติ + ใช้ cron-job.org เสริมได้)</span>
               </div>
             </div>
 
-            {/* Platform Selection Tabs - RENDER.COM IS #1 PRIMARY */}
+            {/* Platform Selection Tabs - VERCEL IS #1 PRIMARY */}
             <div className="flex items-center gap-1 border-b border-slate-800 pb-2 overflow-x-auto text-xs">
               <button
-                onClick={() => setSelected247Tab('render')}
+                onClick={() => setSelected247Tab('vercel')}
                 className={`px-3 py-1.5 rounded-lg font-semibold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
-                  selected247Tab === 'render'
-                    ? 'bg-purple-500/25 text-purple-200 border border-purple-400/60 shadow-sm'
+                  selected247Tab === 'vercel'
+                    ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/60 shadow-sm'
                     : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
                 }`}
               >
-                <Database className="w-3.5 h-3.5 text-purple-300" />
-                <span>1. Render.com + Disk &amp; Blueprint (แนะนำหลัก)</span>
+                <Zap className="w-3.5 h-3.5 text-emerald-300" />
+                <span>1. Vercel + Auto Cron 06:30 น. (แนะนำหลัก)</span>
               </button>
 
               <button
@@ -897,8 +905,20 @@ ${config.hashtags.join(' ')}`;
                     : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
                 }`}
               >
-                <Radio className="w-3.5 h-3.5 text-emerald-400" />
-                <span>2. UptimeRobot กัน Render หลับ (ฟรี 3 นาที)</span>
+                <Radio className="w-3.5 h-3.5 text-sky-400" />
+                <span>2. cron-job.org เสริมความแม่นยำ (ฟรี 100%)</span>
+              </button>
+
+              <button
+                onClick={() => setSelected247Tab('render')}
+                className={`px-3 py-1.5 rounded-lg font-semibold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+                  selected247Tab === 'render'
+                    ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40 shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
+                }`}
+              >
+                <Database className="w-3.5 h-3.5 text-purple-400" />
+                <span>3. Render.com (สำรอง - จำกัด 750 ชม./เดือน)</span>
               </button>
 
               <button
@@ -910,138 +930,133 @@ ${config.hashtags.join(' ')}`;
                 }`}
               >
                 <Coins className="w-3.5 h-3.5 text-emerald-400" />
-                <span>3. Google Cloud Run ($0.00)</span>
-              </button>
-
-              <button
-                onClick={() => setSelected247Tab('vercel')}
-                className={`px-3 py-1.5 rounded-lg font-semibold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
-                  selected247Tab === 'vercel'
-                    ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40 shadow-sm'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
-                }`}
-              >
-                <Zap className="w-3.5 h-3.5 text-amber-400" />
-                <span>4. Vercel (ทางเลือกเสริม)</span>
+                <span>4. Google Cloud Run ($0.00)</span>
               </button>
             </div>
 
-            {/* Tab 1 (PRIMARY): Render.com Blueprint + Data Migration */}
-            {selected247Tab === 'render' && (
-              <div className="p-4 rounded-xl bg-slate-950/70 border border-purple-500/30 space-y-3 animate-in fade-in duration-150">
+            {/* Tab 1 (PRIMARY): Vercel Serverless + Cron Jobs */}
+            {selected247Tab === 'vercel' && (
+              <div className="p-4 rounded-xl bg-slate-950/70 border border-emerald-500/30 space-y-3 animate-in fade-in duration-150">
                 <div className="flex items-center justify-between flex-wrap gap-2">
                   <div className="flex items-center gap-2">
-                    <span className="font-bold text-sm text-purple-300">Deploy และรันข้อมูลระบบทั้งหมดบน Render.com (ฟรี 750 ชม./เดือน)</span>
+                    <span className="font-bold text-sm text-emerald-300">ย้ายจาก Render มา Vercel ฟรี 100% (ไม่โดน Suspended เมื่อเกิน 750 ชม.)</span>
                     <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-bold border border-emerald-500/30">
-                      render.yaml พร้อมใช้งานทันที
+                      vercel.json + api/index.ts พร้อมแล้ว
                     </span>
                   </div>
                 </div>
 
                 <p className="text-xs text-slate-300 leading-relaxed">
-                  โปรเจกต์ถูกตั้งค่าสำหรับ <strong className="text-white">Render.com Node Web Service</strong> เรียบร้อยแล้ว ทั้งคำสั่ง Build (<code className="text-purple-300 bg-slate-900 px-1 rounded">npm install && npm run build</code>), Start (<code className="text-purple-300 bg-slate-900 px-1 rounded">npm start</code>), Health Check (<code className="text-emerald-300 bg-slate-900 px-1 rounded">/api/health</code>) และจุดเก็บไฟล์ข้อมูล (<code className="text-sky-300 bg-slate-900 px-1 rounded">DATA_DIR</code>)
+                  โปรเจกต์ถูกแปลงเป็น <strong className="text-white">Vercel Full-Stack Serverless</strong> เรียบร้อยแล้ว: หน้าเว็บเสิร์ฟจาก <code className="text-emerald-300 bg-slate-900 px-1 rounded">dist/</code>, API ทั้งหมดวิ่งผ่าน <code className="text-sky-300 bg-slate-900 px-1 rounded">api/index.ts</code> และตั้ง <strong className="text-amber-300">Vercel Cron Jobs</strong> ไว้ 2 รอบต่อวัน (<code className="bg-slate-900 px-1 rounded">0 23 * * *</code> = 06:00 น. และ <code className="bg-slate-900 px-1 rounded">30 23 * * *</code> = 06:30 น. เวลาไทย)
                 </p>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px]">
                   <div className="p-3 rounded-lg bg-slate-900 border border-slate-800 space-y-1.5">
-                    <div className="font-bold text-purple-300">ขั้นตอนนำขึ้น Render.com ใน 3 นาที:</div>
+                    <div className="font-bold text-emerald-300">ขั้นตอนย้ายขึ้น Vercel ใน 2 นาที:</div>
                     <ol className="list-decimal list-inside space-y-1 text-slate-300">
-                      <li>Push โค้ดขึ้น GitHub &rarr; เข้า <span className="text-sky-300 font-mono">dashboard.render.com</span></li>
-                      <li>เลือก <strong>New &rarr; Blueprint</strong> (ระบบจะอ่านไฟล์ <code className="text-purple-300">render.yaml</code> ให้อัตโนมัติ)</li>
-                      <li>ใส่ Environment Variables ด้านขวา แล้วกด <strong>Apply</strong> ได้ URL ถาวรทันที</li>
-                      <li>(ตัวเลือกถาวร) หากใช้ Paid Disk ให้ mount ที่ <code className="text-emerald-300">/var/data</code> แล้วตั้ง <code className="text-emerald-300">DATA_DIR=/var/data</code></li>
+                      <li>Push โค้ดล่าสุดขึ้น GitHub (<code className="text-sky-300">waipot11/soccer.predictor</code>)</li>
+                      <li>เข้า <span className="text-sky-300 font-mono">vercel.com</span> &rarr; <strong>Add New &rarr; Project</strong> &rarr; Import GitHub repo</li>
+                      <li>Framework: <strong>Vite</strong> (Build: <code className="text-emerald-300">npm run build</code>, Output: <code className="text-emerald-300">dist</code>)</li>
+                      <li>ใส่ Environment Variables ด้านขวาแล้วกด <strong>Deploy</strong> (Vercel Cron 06:00 / 06:30 น. จะทำงานให้อัตโนมัติทันที)</li>
                     </ol>
                   </div>
 
                   <div className="p-3 rounded-lg bg-slate-900 border border-slate-800 space-y-1.5 font-mono">
-                    <div className="font-bold text-emerald-300 font-sans">Environment Variables ที่ควรใส่ใน Render Dashboard:</div>
-                    <div className="text-slate-300">• <span className="text-sky-300">GEMINI_API_KEY</span> = คีย์ AI ค้นหาตารางแข่งจริง</div>
-                    <div className="text-slate-300">• <span className="text-sky-300">TELEGRAM_BOT_TOKEN</span> = Token จาก @BotFather</div>
-                    <div className="text-slate-300">• <span className="text-sky-300">TELEGRAM_CHAT_ID</span> = Chat/Group ID ปลายทาง</div>
-                    <div className="text-slate-300">• <span className="text-sky-300">DATA_DIR</span> = /tmp/kickai-data (หรือ /var/data)</div>
+                    <div className="font-bold text-sky-300 font-sans">Environment Variables ที่ต้องใส่ใน Vercel Dashboard:</div>
+                    <div className="text-slate-300">• <span className="text-emerald-300">GEMINI_API_KEY</span> = คีย์ AI ค้นหาตารางแข่งจริง</div>
+                    <div className="text-slate-300">• <span className="text-emerald-300">TELEGRAM_BOT_TOKEN</span> = Token จาก @BotFather</div>
+                    <div className="text-slate-300">• <span className="text-emerald-300">TELEGRAM_CHAT_ID</span> = -1004307960489 (กลุ่ม scorePulse)</div>
+                    <div className="text-slate-400 text-[10px] pt-1 font-sans">
+                      💡 เสริม (ไม่บังคับ): เพิ่ม <strong>Upstash Redis</strong> ฟรีในแท็บ Storage ของ Vercel จะได้ <code className="text-sky-300">KV_REST_API_URL</code> เพื่อเก็บ Log ข้าม Container 100%
+                    </div>
                   </div>
                 </div>
               </div>
             )}
 
-            {/* Tab 2: Vercel (moved secondary) */}
-            {selected247Tab === 'vercel' && (
-              <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-3 animate-in fade-in duration-150">
-                <div className="flex items-center justify-between">
+            {/* Tab 2: Render.com (Backup) */}
+            {selected247Tab === 'render' && (
+              <div className="p-4 rounded-xl bg-slate-950/70 border border-purple-500/30 space-y-3 animate-in fade-in duration-150">
+                <div className="flex items-center justify-between flex-wrap gap-2">
                   <div className="flex items-center gap-2">
-                    <span className="font-bold text-sm text-sky-300">ทางเลือกเสริม: Vercel + UptimeRobot.com</span>
-                    <span className="px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 text-[10px] font-bold border border-slate-700">
-                      Serverless
+                    <span className="font-bold text-sm text-purple-300">Render.com (ทางเลือกสำรอง · ระวังโควต้า 750 ชม./เดือน)</span>
+                    <span className="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 text-[10px] font-bold border border-rose-500/30">
+                      ถ้าเปิดทิ้งไว้ทั้งเดือนอาจโดน Suspended
                     </span>
                   </div>
-                  <span className="text-xs text-slate-400">แนะนำ Render.com เป็นหลักเพื่อเก็บ Data Disk</span>
                 </div>
 
                 <p className="text-xs text-slate-300 leading-relaxed">
-                  Vercel เป็น Serverless ไม่สามารถเก็บไฟล์สถานะ <code className="text-sky-300 bg-slate-900 px-1 rounded">kickai-state.json</code> ข้ามรอบหรือรัน <code className="text-sky-300 bg-slate-900 px-1 rounded">setInterval()</code> ตลอดเวลาเหมือน <strong className="text-purple-300">Render.com</strong> จึงแนะนำให้ย้ายมาใช้ Render.com เป็นหลักครับ
+                  Render Free ให้โควต้า 750 ชม./เดือน และหากมอนิเตอร์ปิงบ่อยหรือมีหลายเซอร์วิสโควต้าจะหมดแล้วขึ้น <em>Free usage limit reached</em> จึงแนะนำให้ใช้ <strong className="text-emerald-300">Vercel (แท็บ 1)</strong> เป็นหลักแทนครับ
                 </p>
               </div>
             )}
 
-            {/* Tab 3: Cloud Run $0 */}
+            {/* Tab 4: Cloud Run $0 */}
             {selected247Tab === 'cloudrun' && (
               <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-3 animate-in fade-in duration-150">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    <span className="font-bold text-sm text-sky-300">ทางเลือก Cloud Run (ฟรี 2 ล้านคำขอ/เดือน)</span>
+                    <span className="font-bold text-sm text-sky-300">ทางเลือก Google Cloud Run (ฟรี 2 ล้านคำขอ/เดือน)</span>
                   </div>
                 </div>
 
                 <div className="p-3 rounded-lg bg-emerald-950/30 border border-emerald-800/50 space-y-2 text-xs">
                   <div className="font-bold text-emerald-300 flex items-center gap-1.5">
                     <Coins className="w-4 h-4" />
-                    <span>ตั้งค่า Scale to Zero (Min instances = 0) + UptimeRobot ทุก 5 นาที</span>
+                    <span>ตั้งค่า Scale to Zero + Cloud Scheduler / cron-job.org</span>
                   </div>
                   <p className="text-slate-300 text-[11px]">
-                    ระบบรองรับ Docker/Node มาตรฐาน แต่หากต้องการย้ายข้อมูลและตั้งค่าบอท Telegram 06:30 น. ง่ายที่สุด แนะนำใช้ Render.com Blueprint ในแท็บ 1 ครับ
+                    ระบบรองรับ Docker/Node มาตรฐาน แต่หากต้องการย้ายจาก Render และตั้งค่าบอท Telegram 06:30 น. ง่ายที่สุด แนะนำใช้ <strong className="text-emerald-300">Vercel ในแท็บ 1</strong> ครับ
                   </p>
                 </div>
               </div>
             )}
 
-            {/* Tab 4: Step by step UptimeRobot setup */}
+            {/* Tab 2: Step by step cron-job.org setup for exact 06:30 ICT trigger */}
             {selected247Tab === 'uptimerobot' && (
               <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-3 animate-in fade-in duration-150">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between flex-wrap gap-2">
                   <div className="flex items-center gap-2">
-                    <span className="font-bold text-sm text-sky-300">คู่มือวิธีตั้งค่า UptimeRobot.com (ฟรี 100% เสร็จใน 3 นาที)</span>
+                    <span className="font-bold text-sm text-sky-300">คู่มือวิธีตั้งค่า cron-job.org เสริม Vercel Hobby (ฟรี 100% ตรงเวลาเป๊ะ)</span>
                   </div>
+                  <span className="px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 text-[10px] font-bold border border-sky-500/30">
+                    แนะนำคู่กับ Vercel Hobby Cron
+                  </span>
                 </div>
+
+                <p className="text-[11px] text-slate-300 leading-relaxed">
+                  แผน <strong className="text-white">Vercel Hobby (ฟรี)</strong> รัน Vercel Cron ได้วันละ 2 รอบ แต่บางวันอาจยิงช้ากว่านาทีที่กำหนดเล็กน้อย (เช่น 06:35–06:50 น.) การผูก <strong className="text-sky-300">cron-job.org</strong> เพิ่มจะช่วยเรียก <code className="text-sky-300 bg-slate-900 px-1 rounded">/api/cron</code> ที่เวลา <strong className="text-emerald-300">06:30 น. เป๊ะ</strong> ทุกวัน (และไม่โดน limit ชั่วโมงเหมือน Render)
+                </p>
 
                 <div className="space-y-2 text-xs">
                   <div className="flex items-start gap-2.5 p-2 rounded-lg bg-slate-900 border border-slate-800/80">
                     <span className="w-5 h-5 rounded-full bg-sky-500/20 text-sky-300 font-bold flex items-center justify-center shrink-0 text-[11px]">1</span>
                     <div className="text-slate-300 text-[11px]">
-                      เข้าไปที่ <a href="https://uptimerobot.com" target="_blank" rel="noreferrer" className="text-sky-400 hover:underline font-semibold">UptimeRobot.com</a> แล้วกด <strong>Register for FREE</strong> (ฟรี 50 monitors ไม่ต้องใช้บัตรเครดิต)
+                      เข้าไปที่ <a href="https://cron-job.org" target="_blank" rel="noreferrer" className="text-sky-400 hover:underline font-semibold">cron-job.org</a> แล้วสมัครบัญชีฟรี (ไม่ต้องใช้บัตรเครดิต)
                     </div>
                   </div>
 
                   <div className="flex items-start gap-2.5 p-2 rounded-lg bg-slate-900 border border-slate-800/80">
                     <span className="w-5 h-5 rounded-full bg-sky-500/20 text-sky-300 font-bold flex items-center justify-center shrink-0 text-[11px]">2</span>
                     <div className="text-slate-300 text-[11px]">
-                      เข้าหน้า Dashboard &rarr; คลิกปุ่มสีเขียว <strong>&quot;+ Add New Monitor&quot;</strong>
+                      คลิก <strong>&quot;CREATE CRONJOB&quot;</strong>
                     </div>
                   </div>
 
                   <div className="flex items-start gap-2.5 p-2 rounded-lg bg-slate-900 border border-slate-800/80">
                     <span className="w-5 h-5 rounded-full bg-sky-500/20 text-sky-300 font-bold flex items-center justify-center shrink-0 text-[11px]">3</span>
                     <div className="text-slate-300 text-[11px] space-y-0.5">
-                      <div>• <strong>Monitor Type:</strong> เลือก <code className="text-sky-300 bg-slate-950 px-1 rounded">HTTP(s)</code></div>
-                      <div>• <strong>Friendly Name:</strong> ตั้งชื่อ เช่น <code className="text-sky-300 bg-slate-950 px-1 rounded">KickAI Facebook Bot</code></div>
-                      <div>• <strong>URL (or IP):</strong> วาง URL ที่คัดลอกได้จากกล่องด้านบน (<code className="text-sky-300 bg-slate-950 px-1 rounded">{pingUrl}</code>)</div>
-                      <div>• <strong>Monitoring Interval:</strong> เลือก <code className="text-sky-300 bg-slate-950 px-1 rounded">5 minutes</code> (ฟรี)</div>
+                      <div>• <strong>Title:</strong> <code className="text-sky-300 bg-slate-950 px-1 rounded">KickAI Vercel 06:30 Telegram</code></div>
+                      <div>• <strong>URL:</strong> วาง URL จากกล่องด้านบน (<code className="text-sky-300 bg-slate-950 px-1 rounded">{pingUrl}</code>)</div>
+                      <div>• <strong>Execution schedule:</strong> เลือก <strong>Every day</strong> เวลา <code className="text-emerald-300 bg-slate-950 px-1 rounded">06:30</code> (ตั้ง Timezone เป็น <code className="text-emerald-300 bg-slate-950 px-1 rounded">Asia/Bangkok</code>)</div>
                     </div>
                   </div>
 
                   <div className="flex items-start gap-2.5 p-2 rounded-lg bg-slate-900 border border-slate-800/80">
                     <span className="w-5 h-5 rounded-full bg-sky-500/20 text-sky-300 font-bold flex items-center justify-center shrink-0 text-[11px]">4</span>
                     <div className="text-slate-300 text-[11px]">
-                      กดปุ่ม <strong>Create Monitor</strong> ด้านล่าง &rarr; ระบบจะเริ่มส่งสัญญาณกระตุ้นเว็บของคุณทุก 5 นาทีทันที เซิร์ฟเวอร์และบอทจะตื่นพร้อมทำงานตลอด 24 ชม.!
+                      กด <strong>CREATE</strong> &rarr; ระบบจะปลุก Vercel API ส่งบิลเข้ากลุ่ม Telegram ตรงเวลา 06:30 น. ทุกวัน! (ถ้า Vercel Cron ยิงซ้ำทีหลัง ระบบจะข้ามให้อัตโนมัติ ไม่ส่งซ้ำ)
                     </div>
                   </div>
                 </div>
