@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-11-22T01:44:07.445Z",
+  "updatedAt": "2026-12-15T02:30:02.757Z",
   "telegramConfig": {
     "isEnabled": true,
     "sendTimeThai": "06:30",
@@ -10,7 +10,7 @@
     "lastSentDateKey": "",
     "lastRealSentDateKey": "",
     "lastSimulatedDateKey": "",
-    "lastBlockedAlertDateKey": "20261122",
+    "lastBlockedAlertDateKey": "20261215",
     "lastBlockedReason": "NEEDS_LIVE_SYNC",
     "lastErrorDetail": ""
   },
@@ -69,5 +69,6 @@
       "postContent": "🛡️ ทีเด็ด VIP X2 สองโอกาส (BK Häcken W vs Man City W - X2) จบ 0-2 เข้าเป้า 100%!",
       "apiResponseMsg": "HTTP 200 OK: Facebook Graph API v19.0 feed published successfully"
     }
-  ]
+  ],
+  "groundedSlateCache": {}
 }

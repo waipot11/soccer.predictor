@@ -1,5 +1,5 @@
 import React from 'react';
-import { Sparkles, Dices, Award } from 'lucide-react';
+import { Sparkles, Dices, Layers } from 'lucide-react';
 
 interface HeaderProps {
   activeTab: 'accumulator' | 'live' | 'facebook' | 'performance';
@@ -21,20 +21,22 @@ export const Header: React.FC<HeaderProps> = ({
   return (
     <header className="sticky top-0 z-40 bg-slate-950/95 backdrop-blur-md border-b border-slate-800">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-6">
-        {/* Zone 1: Wordmark */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Zone 1: Brand Wordmark */}
+        <div className="flex items-center gap-3 shrink-0">
           <button
             onClick={() => onTabChange('accumulator')}
-            className="flex items-center gap-2 text-left cursor-pointer group"
+            className="flex items-center gap-2.5 text-left cursor-pointer group"
           >
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-amber-500 to-amber-400 flex items-center justify-center text-slate-950 shadow-md shadow-amber-500/20 group-hover:scale-105 transition-transform">
-              <Award className="w-5 h-5 text-slate-950" />
+            <div className="w-9 h-9 rounded-lg bg-emerald-500 flex items-center justify-center text-slate-950 transition-transform group-hover:scale-105">
+              <Layers className="w-5 h-5 text-slate-950" />
             </div>
             <div>
-              <span className="text-base font-extrabold tracking-tight text-white group-hover:text-amber-400 transition-colors">
-                KickAI ซูเปอร์โกลเด้นสลิป <span className="text-slate-950 text-xs px-1.5 py-0.5 rounded bg-amber-400 font-black ml-1">100-SOURCE &gt;98%</span>
-              </span>
-              <p className="text-[10px] text-slate-400 leading-none">100 สถาบันสถิติสากลตรงกัน &gt;98.0%</p>
+              <div className="text-sm sm:text-base font-extrabold tracking-tight text-white group-hover:text-emerald-400 transition-colors leading-tight">
+                KickAI · 1xBet ตัวสร้างเดิมพัน
+              </div>
+              <p className="text-[11px] text-slate-400 leading-none mt-0.5 tabular-nums">
+                Bet Constructor (ทีม 1 VS ทีม 2) · 98%+
+              </p>
             </div>
           </button>
         </div>
@@ -43,47 +45,46 @@ export const Header: React.FC<HeaderProps> = ({
         <nav className="hidden md:flex items-center gap-6 text-xs sm:text-sm font-medium">
           <button
             onClick={() => onTabChange('accumulator')}
-            className={`cursor-pointer whitespace-nowrap shrink-0 transition-colors pb-1 ${
+            className={`cursor-pointer whitespace-nowrap shrink-0 transition-colors py-1 border-b-2 ${
               activeTab === 'accumulator'
-                ? 'text-amber-400 border-b-2 border-amber-400 font-extrabold'
-                : 'text-slate-400 hover:text-white'
+                ? 'text-emerald-400 border-emerald-400 font-bold'
+                : 'text-slate-400 border-transparent hover:text-white'
             }`}
           >
-            ⚖️ โพยเด็ด 1xBet HDP (98%+)
+            ตัวสร้างเดิมพัน 1xBet
           </button>
 
           <button
             onClick={() => onTabChange('live')}
-            className={`cursor-pointer whitespace-nowrap shrink-0 transition-colors pb-1 flex items-center gap-1.5 ${
+            className={`cursor-pointer whitespace-nowrap shrink-0 transition-colors py-1 border-b-2 ${
               activeTab === 'live'
-                ? 'text-rose-400 border-b-2 border-rose-400 font-extrabold'
-                : 'text-slate-400 hover:text-white'
+                ? 'text-rose-400 border-rose-400 font-bold'
+                : 'text-slate-400 border-transparent hover:text-white'
             }`}
           >
-            <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>
-            <span>📺 ช่อง LIVE สดกีฬา</span>
+            LIVE สดกีฬา
           </button>
 
           <button
             onClick={() => onTabChange('facebook')}
-            className={`cursor-pointer whitespace-nowrap shrink-0 transition-colors pb-1 ${
+            className={`cursor-pointer whitespace-nowrap shrink-0 transition-colors py-1 border-b-2 ${
               activeTab === 'facebook'
-                ? 'text-sky-400 border-b-2 border-sky-400 font-extrabold'
-                : 'text-slate-400 hover:text-white'
+                ? 'text-sky-400 border-sky-400 font-bold'
+                : 'text-slate-400 border-transparent hover:text-white'
             }`}
           >
-            ✈️ Telegram 06:30 &amp; Render.com
+            Telegram 06:30 &amp; Vercel
           </button>
 
           <button
             onClick={() => onTabChange('performance')}
-            className={`cursor-pointer whitespace-nowrap shrink-0 transition-colors pb-1 ${
+            className={`cursor-pointer whitespace-nowrap shrink-0 transition-colors py-1 border-b-2 ${
               activeTab === 'performance'
-                ? 'text-amber-400 border-b-2 border-amber-400 font-extrabold'
-                : 'text-slate-400 hover:text-white'
+                ? 'text-amber-400 border-amber-400 font-bold'
+                : 'text-slate-400 border-transparent hover:text-white'
             }`}
           >
-            📊 สถิติ 1 เดือน (X2/HDP/Over/CS)
+            สถิติย้อนหลัง 30 วัน
           </button>
         </nav>
 
@@ -93,24 +94,47 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               onClick={onRandomPick}
               disabled={isRandomPicking}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-black text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg transition-all cursor-pointer disabled:opacity-50 shadow-md shadow-amber-500/20"
-              title="สุ่มคู่ซูเปอร์โกลเด้นสลิปที่ผ่านเกณฑ์ 1xBet HDP + ฉันทามติ 100 สถาบันเกิน 98.0%"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-200 bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              title="สุ่มคัดเลือกคู่ที่ผ่านเกณฑ์ 1xBet + ฉันทามติ >98%"
             >
-              <Dices className={`w-3.5 h-3.5 text-slate-950 ${isRandomPicking ? 'animate-spin' : ''}`} />
-              <span className="hidden sm:inline">สุ่มคู่ 1xBet (&gt;98%)</span>
-              <span className="sm:hidden">สุ่ม 1xBet</span>
+              <Dices className={`w-3.5 h-3.5 text-amber-400 ${isRandomPicking ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">สุ่มคู่ 1xBet</span>
             </button>
           )}
 
           <button
             onClick={onAnalyzeAI}
             disabled={isAnalyzing}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-slate-950 bg-emerald-400 hover:bg-emerald-300 active:scale-[0.98] rounded-lg transition-all shadow-sm shadow-emerald-500/20 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold text-slate-950 bg-emerald-400 hover:bg-emerald-300 active:scale-[0.98] rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
           >
             <Sparkles className={`w-3.5 h-3.5 ${isAnalyzing ? 'animate-spin' : ''}`} />
-            <span>{isAnalyzing ? 'กำลังประมวลผล...' : 'คำนวณฉันทามติ AI'}</span>
+            <span>{isAnalyzing ? 'กำลังวิเคราะห์...' : 'วิเคราะห์ Bet Builder AI'}</span>
           </button>
         </div>
+      </div>
+
+      {/* Mobile Nav Strip */}
+      <div className="md:hidden border-t border-slate-800/80 px-4 py-2 flex items-center gap-4 overflow-x-auto text-xs font-medium">
+        {(
+          [
+            { key: 'accumulator', label: 'Bet Builder' },
+            { key: 'live', label: 'LIVE สด' },
+            { key: 'facebook', label: 'Telegram & Vercel' },
+            { key: 'performance', label: 'สถิติ 30 วัน' },
+          ] as const
+        ).map((item) => (
+          <button
+            key={item.key}
+            onClick={() => onTabChange(item.key)}
+            className={`whitespace-nowrap shrink-0 pb-0.5 border-b-2 cursor-pointer ${
+              activeTab === item.key
+                ? 'text-emerald-400 border-emerald-400 font-bold'
+                : 'text-slate-400 border-transparent'
+            }`}
+          >
+            {item.label}
+          </button>
+        ))}
       </div>
     </header>
   );

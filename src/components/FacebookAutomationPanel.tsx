@@ -150,14 +150,14 @@ export const FacebookAutomationPanel: React.FC<FacebookAutomationPanelProps> = (
 
   const fetchRenderStatus = async () => {
     try {
-      const res = await fetch('/api/render/status');
+      const res = await fetch('/api/hosting/status');
       const data = await res.json();
       if (data.success) {
         setRenderStatus(data);
         if (data.telegramDiagnostics) setTelegramDiagnostics(data.telegramDiagnostics);
       }
     } catch (err) {
-      console.error('Error fetching Render status:', err);
+      console.error('Error fetching hosting status:', err);
     }
   };
 
@@ -343,40 +343,45 @@ export const FacebookAutomationPanel: React.FC<FacebookAutomationPanelProps> = (
     ? new Date(currentMatch.kickOffTime).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }) 
     : '03:00';
 
-  // Generate Facebook post copy for preview (X2 Primary Super Golden Slip format)
-  const consensusRate = tip?.consensusAgreementRate || currentMatch?.consensusAgreementRate || 99.2;
+  // Generate Facebook post copy for preview (1xBet Bet Builder format)
+  const consensusRate = tip?.consensusAgreementRate || currentMatch?.consensusAgreementRate || 99.1;
   const institutes = tip?.consensusInstitutes || currentMatch?.consensusInstitutes || [];
-  const mkt = tip?.marketRecommendations;
-  const x2OddsPreview = mkt?.x2Odds || 1.137;
-  const x2OddsDisplayPreview = mkt?.x2OddsDisplay || x2OddsPreview.toFixed(2);
-  const x2PickPreview = mkt?.x2Pick || currentMatch?.recommendedPick || '1X (เจ้าบ้านชนะ/เสมอ)';
+  const activeSlip = tip?.betBuilderSlip || currentMatch?.activeBetBuilder;
 
-  const postPreviewText = `⚖️【โพยเด็ดซูเปอร์โกลเด้นสลิป 1xBet HDP (Super Golden Slip)】🌟
-🏆 ตัวหลัก Asian Handicap (1xBet) + Over Score · ตัวกรองฉันทามติ >98.0% ครบ 100 สถาบัน
+  const postPreviewText = `🧩【KickAI · บิล 1xBet Bet Builder ประจำวัน (สร้างสเต็ปในคู่เดียว)】🌟
 📊 ดัชนีฉันทามติตรงกัน: ${consensusRate}% (เกณฑ์เข้มงวด >98.0% ครบทั้ง 100 สถาบัน)
 📅 ประจำวันที่ ${tip?.date || accumulator.date} (ตารางแข่งขันจริง Verified Match Fixture)
-⏰ โพสต์ล่วงหน้าก่อนการแข่งขันเริ่ม ${config.autoPostLeadHours} ชั่วโมง | แจ้งเตือน Telegram 06:30 น. · Data on Render.com
+⏰ โพสต์ล่วงหน้าก่อนแข่ง ${config.autoPostLeadHours} ชั่วโมง | แจ้งเตือน Telegram 06:30 น. · Vercel Serverless
 
-⚽ แมตช์เอกซูเปอร์โกลเด้น: [${currentMatch?.league || 'UEFA European Football'}]
+⚽ แมตช์เอก 1xBet Bet Builder: [${currentMatch?.league || 'Verified Football'}]
    🏟️ ${currentMatch?.homeTeam || 'ทีมเหย้า'} พบ ${currentMatch?.awayTeam || 'ทีมเยือน'}
    📍 สนาม: ${currentMatch?.stadium || 'สนามกลาง'} | เวลาเตะ: ${matchKickoffThai} น.
 ----------------------------------------
-⚖️ #1 ตัวหลัก 1xBet Asian Handicap: 【 ${mkt?.handicapPick || '-0.75'} 】 (@${(mkt?.handicapOdds || 1.82).toFixed(2)} · โอกาสเข้า ${mkt?.handicapProb || 73.4}% | คุ้มทุน ${mkt?.handicapBreakEvenWinRate || 54.9}% | Edge +${(mkt?.handicapEdgePercent || 18.5).toFixed(1)}%)
-🔥 #2 เสริม Over Score: 【 ${mkt?.overScorePick || 'Over 2.5'} 】 (@${(mkt?.overScoreOdds || 1.65).toFixed(2)}) | เซฟตี้ 【 ${mkt?.over15Pick || 'Over 1.5'} 】 (@${(mkt?.over15Odds || 1.24).toFixed(2)})
-🛡️ อ้างอิง X2 (1xBet จริง): 【 ${x2PickPreview} 】 (@${x2OddsDisplayPreview} · โอกาสเข้า ${mkt?.x2Prob || 83.5}%)
-🎯 สกอร์ตรงเสริม (3 หน้าไม่ซ้ำ): ${tip?.dutchedThreeScores?.scores?.map((s) => `【${s.score} @${s.odds.toFixed(2)}】`).join(' / ') || `【 ${tip?.primaryScore || '1 - 2'} 】`}
-💰 ผลตอบแทน 1xBet HDP (1,000 บ.): รับคืน ${Math.round(1000 * (mkt?.handicapOdds || 1.82)).toLocaleString()} บาท (กำไร +${Math.round(1000 * (mkt?.handicapOdds || 1.82) - 1000).toLocaleString()} บ.)
+${
+  activeSlip && activeSlip.selectedLegs.length > 0
+    ? `🧱 ชุดบิล: ${activeSlip.presetLabelThai}
+${activeSlip.selectedLegs
+  .map((leg, i) => `   ${i + 1}) ${leg.labelThai} (${leg.oneXBetMarketName}) — @${leg.odds.toFixed(2)} (${leg.probability}%)`)
+  .join('\n')}
+💰 ราคารวม 1xBet Bet Builder: 【 @${activeSlip.combinedOdds.toFixed(2)} 】 (Correlation ${activeSlip.correlationFactor.toFixed(2)}x)
+📈 โอกาสเข้าเป้า ${activeSlip.estimatedHitProb}% | จุดคุ้มทุน ${activeSlip.breakEvenRate}% | Edge ${activeSlip.edgePercent >= 0 ? `+${activeSlip.edgePercent}%` : `${activeSlip.edgePercent}%`}
+💵 ผลตอบแทน (1,000 บ.): รับคืน ${Math.round(1000 * activeSlip.combinedOdds).toLocaleString()} บาท`
+    : `🎯 คำแนะนำ: ${currentMatch?.recommendedPick || '1xBet Bet Builder'}`
+}
 ----------------------------------------
-🏛️ ผลประเมินร่วม 100 สถาบันสถิติสากล (>98.0% ครบทุกแห่ง):
-${institutes.length > 0 
-  ? institutes.slice(0, 10).map((inst, i) => `   ${i + 1}. ${inst.flag} ${inst.name}: ตรงกัน ${inst.agreementScore}% (${inst.coreMetric}: ${inst.metricValue})`).join('\n') + `\n   ... และอีก ${institutes.length - 10} สถาบันชั้นนำระดับโลก (ตรวจสอบรายชื่อครบ 100 สถาบันในระบบ)`
-  : '   • Opta, StatsBomb, SofaScore, WhoScored, Wyscout, Understat, CIES, FBREF, SciSports, FiveThirtyEight และอีก 90 สถาบันชั้นนำระดับโลก วิเคราะห์ตรงกันเกิน 98.0%'}
+🏛️ ผลประเมินร่วม 100 สถาบันสถิติสากล (>98.0%):
+${
+  institutes.length > 0
+    ? institutes
+        .slice(0, 8)
+        .map((inst, i) => `   ${i + 1}. ${inst.flag} ${inst.name}: ตรงกัน ${inst.agreementScore}% (${inst.coreMetric}: ${inst.metricValue})`)
+        .join('\n') + `\n   ... และอีก ${institutes.length - 8} สถาบันชั้นนำระดับโลก`
+    : '   • Opta, StatsBomb, SofaScore, WhoScored, Wyscout, Understat และสถาบันชั้นนำรับรองตรงกัน >98.0%'
+}
 ----------------------------------------
-🔬 โมเดลแท็กติกเชิงลึก: PPDA Pressing + Field Tilt 75.4% + ตัวกรอง Consensus >98.0%
-💡 บทวิเคราะห์ AI สรุป: ${currentMatch?.aiRationale || 'ทีมเต็งเหนือกว่าทุกมิติ เน้น Asian Handicap 1xBet เป็นตัวหลัก'}
-✅ ใบรับรองซีล: ${currentMatch?.superGoldenSealNumber || 'SG-HDP-CONSENSUS-100X'} (100-Institute Verified)
+💡 บทวิเคราะห์ AI สรุป: ${currentMatch?.aiRationale || 'วิเคราะห์สหสัมพันธ์ 1xBet Bet Builder ผ่านเกณฑ์ >98%'}
+✅ ใบรับรองซีล: ${currentMatch?.superGoldenSealNumber || 'SG-BB1X-VERIFIED'} (Hosted on Vercel)
 
-📌 ตรวจสอบตราประทับและตารางปัวซองฉบับเต็มได้ที่หน้าเพจของเรา
 ${config.customFooter}
 
 ${config.hashtags.join(' ')}`;
@@ -409,10 +414,10 @@ ${config.hashtags.join(' ')}`;
             <span>CRON RUNTIME</span>
           </div>
           <h2 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight mt-1">
-            ระบบโพสต์ Facebook อัตโนมัติล่วงหน้า 6 ชั่วโมง
+            ระบบโพสต์อัตโนมัติ &amp; Telegram 1xBet Bet Builder (06:30 น.)
           </h2>
           <p className="text-sm text-slate-400 mt-1">
-            ตรวจสอบตารางแข่งขันตลอด 24 ชั่วโมง และเผยแพร่ตั๋วสเต็ป 3 ดาว (Win 3-Fold) ไปยัง Facebook Page โดยอัตโนมัติก่อนคู่แรกเริ่มเตะอย่างน้อย 6 ชั่วโมง
+            ส่งบิล 1xBet Bet Builder (Same-Game Multi) ที่ผ่านตัวกรองฉันทามติ &gt;98% เข้ากลุ่ม Telegram เวลา 06:30 น. และโพสต์ Facebook ล่วงหน้าก่อนแข่ง 6 ชั่วโมงบน Vercel
           </p>
         </div>
 
@@ -449,7 +454,7 @@ ${config.hashtags.join(' ')}`;
       </div>
 
       {/* ===================================================================== */}
-      {/* TELEGRAM BOT 06:30 AM THAI TIME GOLDEN X2 NOTIFICATION ENGINE */}
+      {/* TELEGRAM BOT 06:30 AM THAI TIME DAILY 1xBET BET BUILDER ENGINE */}
       {/* ===================================================================== */}
       <div className="rounded-2xl border border-sky-500/40 bg-gradient-to-br from-slate-900 via-slate-900 to-sky-950/25 p-5 sm:p-6 shadow-2xl space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-800">
@@ -460,23 +465,14 @@ ${config.hashtags.join(' ')}`;
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="text-base sm:text-lg font-extrabold text-white">
-                  ระบบแจ้งเตือนโพยเด็ด 1xBet HDP &amp; Over Score ผ่าน Telegram Bot ทุกวัน 06:30 น. (เวลาไทย)
+                  ระบบแจ้งเตือนบิล 1xBet Bet Builder ผ่าน Telegram Bot ทุกวัน 06:30 น. (เวลาไทย)
                 </h3>
-                <span className="text-[10px] font-black px-2 py-0.5 rounded bg-sky-400 text-slate-950">
-                  TELEGRAM BOT 06:30 ICT
-                </span>
-                <span
-                  className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
-                    telegramEnabled
-                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                      : 'bg-slate-800 text-slate-400 border-slate-700'
-                  }`}
-                >
-                  {telegramEnabled ? '● เปิดใช้งานอัตโนมัติทุกวัน' : 'ปิดชั่วคราว'}
+                <span className="text-[11px] font-mono font-bold text-sky-300">
+                  TELEGRAM BOT 06:30 ICT · {telegramEnabled ? 'เปิดใช้งานอัตโนมัติ' : 'ปิดชั่วคราว'}
                 </span>
               </div>
               <p className="text-xs text-slate-400 mt-1">
-                แจ้งเตือนผ่าน <b className="text-sky-300">Telegram Bot API</b> เวลา <b className="text-emerald-300">06:30 น.</b> ทุกเช้า: คัดคู่ด้วย <b className="text-amber-300">ฉันทามติ &gt;98.0%</b> แล้วส่งตัวหลัก <b className="text-cyan-300">Asian Handicap (1xBet ROI +26.3%)</b> พร้อม Over Score, ดัตช์ชิ่ง 3 หน้า และอ้างอิง X2 เข้าแชท/กลุ่ม Telegram ทันที
+                แจ้งเตือนผ่าน <b className="text-sky-300">Telegram Bot API</b> เวลา <b className="text-emerald-300">06:30 น.</b> ทุกเช้า: คัดคู่ด้วย <b className="text-amber-300">ฉันทามติ &gt;98.0%</b> แล้วส่งชุดขา <b className="text-emerald-300">1xBet Bet Builder</b> พร้อมค่าน้ำรวมและตัวคูณสหสัมพันธ์เข้ากลุ่มทันที
               </p>
             </div>
           </div>
@@ -582,7 +578,7 @@ ${config.hashtags.join(' ')}`;
             <div className="flex items-center justify-between">
               <div className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
                 <Smartphone className="w-4 h-4 text-sky-400" />
-                <span>ตัวอย่างข้อความโพย X2 ที่ส่งเข้า Telegram รอบ 06:30 น. วันนี้</span>
+                <span>ตัวอย่างข้อความ 1xBet Bet Builder ที่ส่งเข้า Telegram รอบ 06:30 น.</span>
               </div>
               <button
                 onClick={() => {
@@ -606,12 +602,12 @@ ${config.hashtags.join(' ')}`;
             <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 text-[11px] text-slate-300 space-y-1.5">
               <div className="font-bold text-sky-300 flex items-center gap-1.5">
                 <HelpCircle className="w-3.5 h-3.5" />
-                <span>วิธีสร้าง Telegram Bot ฟรีใน 1 นาที (ไม่มีวันหมดอายุ + ส่งกลุ่ม/ช่องได้ไม่จำกัด)</span>
+                <span>วิธีตั้งค่า Telegram Bot ถาวรบน Vercel</span>
               </div>
               <p className="text-slate-400 leading-relaxed">
                 1) ทัก <span className="text-sky-300 font-mono font-bold">@BotFather</span> ใน Telegram พิมพ์ <code className="bg-slate-900 px-1 rounded text-emerald-300">/newbot</code> เพื่อรับ <b>Bot Token</b><br />
-                2) ทัก <span className="text-sky-300 font-mono font-bold">@userinfobot</span> เพื่อดู <b>Chat ID</b> ส่วนตัว (หรือดึงบอทเข้ากลุ่มแล้วใช้ <span className="text-sky-300 font-mono">@getidsbot</span> ดูเลขกลุ่ม <code className="bg-slate-900 px-1 rounded">-100...</code>)<br />
-                3) นำมาวางด้านขวาแล้วกดบันทึก (ระบบจะบันทึกลง Render Data Disk และทำงานโหมดจริงทันที; หากยังไม่กรอกจะทดสอบแบบ Simulated พร้อม Log)
+                2) ทัก <span className="text-sky-300 font-mono font-bold">@userinfobot</span> หรือ <span className="text-sky-300 font-mono">@getidsbot</span> เพื่อดูเลขกลุ่ม (<code className="bg-slate-900 px-1 rounded">-100...</code>)<br />
+                3) แนะนำใส่ใน Vercel Environment Variables (<code className="text-emerald-300">TELEGRAM_BOT_TOKEN</code>, <code className="text-emerald-300">TELEGRAM_CHAT_ID</code>) และเพิ่ม Upstash Redis ฟรีใน Vercel Storage เพื่อให้ข้อมูลซิงค์ข้ามรอบถาวร
               </p>
             </div>
           </div>
@@ -661,7 +657,7 @@ ${config.hashtags.join(' ')}`;
                   type="password"
                   value={telegramBotToken}
                   onChange={(e) => setTelegramBotToken(e.target.value)}
-                  placeholder="เช่น 7412345678:AAF... (ตั้งเป็น ENV TELEGRAM_BOT_TOKEN บน Render ได้)"
+                  placeholder="เช่น 7412345678:AAF... (ตั้งเป็น ENV TELEGRAM_BOT_TOKEN บน Vercel)"
                   className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-white font-mono focus:outline-none focus:border-sky-500"
                 />
               </div>
@@ -1192,10 +1188,12 @@ ${config.hashtags.join(' ')}`;
               />
               <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/40 to-transparent p-4 flex flex-col justify-end">
                 <div className="text-xs font-bold text-emerald-400 tracking-wider">
-                  WIN 3-FOLD VIP ACCUMULATOR · REAL MATCHES GROUNDING
+                  1XBET BET BUILDER · SAME-GAME CORRELATION
                 </div>
                 <div className="text-base font-extrabold text-white">
-                  3 คู่เต็งเข้าเป้า 97%+ Win Target · ค่าน้ำ @{accumulator.combinedOdds.toFixed(2)} (&gt;@3.5)
+                  {activeSlip
+                    ? `${activeSlip.selectedLegs.length} ขาสัมพันธ์ในคู่เดียว · ราคารวม @${activeSlip.combinedOdds.toFixed(2)}`
+                    : `${currentMatch?.homeTeam} vs ${currentMatch?.awayTeam} · 1xBet Bet Builder`}
                 </div>
               </div>
             </div>

@@ -1,70 +1,182 @@
 export interface ConvergenceFactor {
   id: string;
-  name: string; // e.g. "โมเดลความน่าจะเป็นปัวซอง (Poisson xG Convergence)"
+  name: string;
   englishName: string;
-  score: number; // e.g. 98.8%
-  threshold: number; // e.g. 98%
+  score: number;
+  threshold: number;
   isPassed: boolean;
   weight: string;
   detail: string;
 }
 
 export interface CorrectScoreMatrixItem {
-  score: string; // e.g. "2 - 0"
-  probability: number; // e.g. 38.6%
-  odds: number; // e.g. 7.50
+  score: string;
+  probability: number;
+  odds: number;
   isPrimary: boolean;
   isSecondaryHedge?: boolean;
 }
 
 export interface ConsensusInstitute {
   id: string;
-  name: string; // e.g. "Opta Sports (Stats Perform)"
+  name: string;
   shortName: string;
-  country: string; // e.g. "สหราชอาณาจักร"
-  flag: string; // e.g. "🇬🇧"
-  coreMetric: string; // e.g. "AI Sequence Framework & Post-Shot xG"
-  metricValue: string; // e.g. "PSxG +2.24 vs 0.32"
+  country: string;
+  flag: string;
+  coreMetric: string;
+  metricValue: string;
   analysisCategory: 'TACTICAL' | 'XG_MODEL' | 'MARKET_LIQUIDITY' | 'SQUAD_FITNESS' | 'AI_SIMULATION';
-  predictedScore: string; // e.g. "2 - 0"
-  agreementScore: number; // e.g. 99.4% (Must be > 98.0%)
-  threshold: number; // 98.0%
-  isPassed: boolean; // true
-  keyInsight: string; // e.g. "Opta Supercomputer ชี้ชัดโอกาสจบ 2-0 สูงสุดด้วย xG Gap ขาดลอย"
+  predictedScore: string;
+  agreementScore: number;
+  threshold: number;
+  isPassed: boolean;
+  keyInsight: string;
   tier?: 'GLOBAL_TIER1' | 'SPECIALIST_QUANT' | 'SPORTS_ACADEMIA' | 'MARKET_INSIDERS';
 }
 
 export interface TacticalAnalysis {
-  homeFormation: string; // e.g. "4-2-3-1 High Press"
-  awayFormation: string; // e.g. "5-3-2 Low Block"
-  homePpda: number; // Passes Allowed Per Defensive Action (e.g. 8.2)
-  awayPpda: number; // e.g. 17.5 (Passive)
-  homePPDA?: number;
-  awayPPDA?: number;
-  fieldTiltPercent: number; // e.g. 74.2%
-  fieldTiltPercentage?: number;
+  homeFormation: string;
+  awayFormation: string;
+  homePpda: number;
+  awayPpda: number;
+  fieldTiltPercent: number;
   openPlayXg: { home: number; away: number };
-  openPlayxG?: number;
-  awayOpenPlayxG?: number;
   setPieceXg: { home: number; away: number };
-  setPiecexG?: number;
-  awaySetPiecexG?: number;
   refereeProfile: {
     name: string;
     avgYellows?: number;
-    avgYellowsPerGame?: number;
     penaltyFreq?: string;
-    penaltyProbabilityPerGame?: number;
-    country?: string;
   };
   varianceRiskRating: 'ULTRA_LOW' | 'LOW' | 'MODERATE';
   varianceAuditNotes: string;
-  tacticalClashSummary?: string;
-  varianceRiskAnalysis?: string;
   timeLockVerification?: string;
+  expectedCorners?: { home: number; away: number; total: number };
+  expectedYellowCards?: { home: number; away: number; total: number };
+  expectedShotsOnTarget?: { home: number; away: number; total: number };
 }
 
 export type MatchStatus = 'UPCOMING' | 'LIVE' | 'FINISHED' | 'POSTPONED';
+
+// --- 1XBET BET BUILDER TYPES ---
+
+export type BetBuilderCategory =
+  | 'RESULT_DC'
+  | 'ASIAN_HDP'
+  | 'TOTAL_GOALS'
+  | 'TEAM_GOALS'
+  | 'BTTS'
+  | 'CORNERS'
+  | 'CARDS_SHOTS';
+
+export type BetBuilderPresetKey = 'SAFE_SHIELD' | 'GOLDEN_CORE' | 'HIGH_VALUE' | 'CUSTOM';
+
+export type BetBuilderCorrelationTag =
+  | 'DOMINANCE'
+  | 'HIGH_TEMPO'
+  | 'CLEAN_SHEET'
+  | 'DISCIPLINE'
+  | 'FIRST_HALF';
+
+export interface BetBuilderLeg {
+  id: string;
+  category: BetBuilderCategory;
+  categoryLabelThai: string;
+  conflictGroup: string;
+  oneXBetMarketName: string;
+  selection: string;
+  labelThai: string;
+  odds: number;
+  probability: number;
+  correlationTag: BetBuilderCorrelationTag;
+  rationaleThai: string;
+  isRecommendedCore?: boolean;
+}
+
+export interface BetBuilderEvaluation {
+  presetKey: BetBuilderPresetKey;
+  presetLabelThai: string;
+  selectedLegs: BetBuilderLeg[];
+  rawProductOdds: number;
+  correlationFactor: number;
+  combinedOdds: number;
+  estimatedHitProb: number;
+  breakEvenRate: number;
+  edgePercent: number;
+  correlationNoteThai: string;
+  conflicts: string[];
+  isValid: boolean;
+}
+
+export interface BetBuilderPresets {
+  SAFE_SHIELD: BetBuilderEvaluation;
+  GOLDEN_CORE: BetBuilderEvaluation;
+  HIGH_VALUE: BetBuilderEvaluation;
+}
+
+// --- 1XBET BET CONSTRUCTOR (ตัวสร้างเดิมพัน: ทีม 1 VS ทีม 2) ---
+export interface BetConstructorTeamSlot {
+  slotId: string;
+  matchId: string;
+  teamName: string;
+  opponentName: string;
+  side: 'HOME' | 'AWAY';
+  league: string;
+  leagueFlag: string;
+  kickOffTime: string;
+  expectedGoals: number;
+  teamWinOdds: number;
+  form: string[];
+}
+
+export interface BetConstructorMarketOption {
+  id: string;
+  marketGroup: '1X2' | 'DOUBLE_CHANCE' | 'ASIAN_HDP' | 'TOTAL_GOALS';
+  marketLabelThai: string;
+  selection: string;
+  labelThai: string;
+  odds: number;
+  probability: number;
+  breakEvenRate: number;
+  edgePercent: number;
+  isRecommended?: boolean;
+}
+
+export type BetConstructorPresetKey = '1V1_DUEL' | '2V2_SUPER98' | '3V3_FORTRESS' | 'CUSTOM';
+
+export interface BetConstructorEvaluation {
+  presetKey: BetConstructorPresetKey;
+  presetLabelThai: string;
+  team1: BetConstructorTeamSlot[];
+  team2: BetConstructorTeamSlot[];
+  team1TotalXg: number;
+  team2TotalXg: number;
+  expectedVirtualScore: string;
+  primaryMarket: BetConstructorMarketOption;
+  allMarkets: BetConstructorMarketOption[];
+  consensusRate: number;
+  conflicts: string[];
+  isValid: boolean;
+  howToPlace1xBetThai: string[];
+}
+
+export interface BetConstructorPresets {
+  '1V1_DUEL': BetConstructorEvaluation;
+  '2V2_SUPER98': BetConstructorEvaluation;
+  '3V3_FORTRESS': BetConstructorEvaluation;
+}
+
+export interface PastMatchAudit {
+  id: string;
+  matchId: string;
+  matchDate: string;
+  league: string;
+  homeTeam: string;
+  awayTeam: string;
+  predictedScore: string;
+  actualScore: string;
+  resultStatus: 'WON' | 'LOST' | 'HEDGE_HIT';
+  auditReason: string;
+}
 
 export interface MatchFixture {
   id: string;
@@ -72,10 +184,10 @@ export interface MatchFixture {
   leagueFlag: string;
   homeTeam: string;
   awayTeam: string;
-  kickOffTime: string; // ISO string
+  kickOffTime: string;
   stadium: string;
   matchStatus: MatchStatus;
-  actualScore?: string; // e.g. "2 - 3 (FT)"
+  actualScore?: string;
   actualResult?: 'WIN' | 'LOSS' | 'VOID' | 'PENDING';
   h2hSummary: string;
   homeForm: string[];
@@ -91,77 +203,51 @@ export interface MatchFixture {
   riskRating: 'Ultra-Low' | 'Low' | 'Moderate';
   isRealGrounding?: boolean;
 
-  // Correct Score Tip specific attributes
-  predictedExactScore: string; // e.g. "2 - 0"
-  secondaryExactScore?: string; // e.g. "3 - 0"
-  exactScoreOdds: number; // e.g. 7.50
-  secondaryOdds?: number; // e.g. 9.20
-  convergenceRate: number; // Target > 98% (e.g. 98.9%)
-  poissonPrimaryProb: number; // e.g. 38.5%
+  predictedExactScore: string;
+  secondaryExactScore?: string;
+  exactScoreOdds: number;
+  secondaryOdds?: number;
+  convergenceRate: number;
+  poissonPrimaryProb: number;
   convergenceFactors: ConvergenceFactor[];
   scoreMatrix: CorrectScoreMatrixItem[];
 
-  // Triple-Layer Failure Prevention Shield
-  safeBankerPick?: {
-    team: string;
-    market: string;
-    odds: number;
-    winProbability: number;
-    rationale: string;
-    coverage: number;
-  };
-  dualScoreCoverage?: number; // e.g. 78.5%
-  hedgingRatio?: {
-    primaryStakePercent: number; // e.g. 55%
-    secondaryStakePercent: number; // e.g. 45%
-    primaryReturnOn1000: number;
-    secondaryReturnOn1000: number;
-  };
-
-  // 100-Source Multi-Consensus Engine attributes
-  consensusAgreementRate: number; // e.g. 99.2% (Must be > 98.0%)
+  consensusAgreementRate: number;
   consensusInstitutes: ConsensusInstitute[];
   isConsensusPassed: boolean;
   superGoldenSealNumber: string;
 
-  // Real Bookmaker & 1xBet Cross-Check Verification
   oneXBetVerified?: {
     isCrossChecked: boolean;
-    kickOffDisplay1xBet: string; // e.g. "13.11.2026 (00:45)"
-    marketName: string; // "คะแนนจริง (17 ทาง)"
+    kickOffDisplay1xBet: string;
+    marketName: string;
     exactScoresOdds1xBet: { score: string; odds: number }[];
     verificationNote: string;
   };
 
-  // Safe High-Accuracy X2 & 1xBet HDP Calibration
-  x2Odds1xBet?: number; // Exact live 1xBet X2/1X price if verified (e.g. 1.137)
+  x2Odds1xBet?: number;
   x2EstimatedOdds?: number;
   x2EstimatedProb?: number;
   x2BreakEvenRate?: number;
   isValueX2Qualified?: boolean;
-  hdpLine1xBet?: string; // e.g. "-0.75", "-1.5"
-  hdpOdds1xBet?: number; // e.g. 1.82
+  hdpLine1xBet?: string;
+  hdpOdds1xBet?: number;
   hdpEstimatedOdds?: number;
   hdpEstimatedProb?: number;
   hdpBreakEvenRate?: number;
   hdpEdgePercent?: number;
   isValueHdpQualified?: boolean;
 
-  // Deep Tactical & Positional Breakdown
-  tacticalAnalysis?: TacticalAnalysis;
-}
+  homeWinOdds1xBet?: number;
+  drawOdds1xBet?: number;
+  awayWinOdds1xBet?: number;
 
-export interface PastMatchAudit {
-  id: string;
-  matchId: string;
-  matchDate: string;
-  league: string;
-  homeTeam: string;
-  awayTeam: string;
-  predictedScore: string;
-  actualScore: string;
-  resultStatus: 'WON' | 'LOST' | 'HEDGE_HIT';
-  auditReason: string; // e.g. "คู่มิลานเสีย 2 ประตูจากลูกเซ็ตพีซช่วงท้ายเกม ทำให้ผลจบ 2-3 ระบบทำการอัปเดตโมเดลความแปรปรวนทันที"
+  // Bet Builder Catalog & Active Slip for this match
+  betBuilderCatalog?: BetBuilderLeg[];
+  betBuilderPresets?: BetBuilderPresets;
+  activeBetBuilder?: BetBuilderEvaluation;
+
+  tacticalAnalysis?: TacticalAnalysis;
 }
 
 export interface CorrectScoreTip {
@@ -173,7 +259,7 @@ export interface CorrectScoreTip {
   secondaryScore: string;
   primaryOdds: number;
   secondaryOdds: number;
-  overallConvergenceRate: number; // Target > 98%
+  overallConvergenceRate: number;
   confidenceScore: number;
   earliestKickOff: string;
   autoPostScheduledTime: string;
@@ -181,23 +267,26 @@ export interface CorrectScoreTip {
   postedAt?: string;
   fbPostId?: string;
   summaryThai: string;
-  isRealMatchSchedule: boolean; // Always true, 100% real schedule
+  isRealMatchSchedule: boolean;
   dataSource: string;
 
-  // Triple-Layer Failure Prevention Shield
+  // Primary Bet Builder Slip & 1xBet Bet Constructor (ทีม 1 vs ทีม 2) attached to Tip
+  betBuilderSlip?: BetBuilderEvaluation;
+  betBuilderCatalog?: BetBuilderLeg[];
+  betBuilderPresets?: BetBuilderPresets;
+  betConstructor?: BetConstructorEvaluation;
+  betConstructorPresets?: BetConstructorPresets;
+
   safeBankerPick?: {
     team?: string;
     selection?: string;
     market?: string;
     odds: number;
     winProbability?: number;
-    winRateLast3Days?: string;
-    safetyConfidence?: number;
     rationale?: string;
-    analysis?: string;
     coverage?: number;
   };
-  dualScoreCoverage?: number; // e.g. 78.5%
+  dualScoreCoverage?: number;
   hedgingRatio?: {
     primaryStakePercent: number;
     secondaryStakePercent: number;
@@ -206,21 +295,18 @@ export interface CorrectScoreTip {
   };
   todayDayLabel?: string;
 
-  // 100-Source Multi-Consensus attributes
-  consensusAgreementRate: number; // Must be > 98.0%
+  consensusAgreementRate: number;
   consensusInstitutes: ConsensusInstitute[];
-  superGoldenSlipTitle: string; // "โพยเด็ดซูเปอร์โกลเด้นสลิป (Super Golden Consensus Slip)"
+  superGoldenSlipTitle: string;
   superGoldenSlipSubtitle: string;
   certifiedStampDate: string;
 
-  // Real-time Status Verification
   matchStatus: MatchStatus;
-  isUpcomingLocked: boolean; // Must be true - prevents any match in past from being tipped
+  isUpcomingLocked: boolean;
   minutesUntilKickoff: number;
   verificationSource?: 'VERIFIED_CATALOG' | 'GEMINI_GOOGLE_SEARCH' | 'MANUAL_VERIFIED' | 'NEEDS_LIVE_SYNC';
   verificationNote?: string;
 
-  // Multi-Market Recommendations for the Selected Match
   marketRecommendations?: {
     x2Pick: string;
     x2Odds: number;
@@ -230,15 +316,6 @@ export interface CorrectScoreTip {
     x2BreakEvenWinRate: number;
     isValueX2Qualified: boolean;
     x2FilterNote: string;
-    twoFoldX2Combo?: {
-      leg1: string;
-      leg1Odds: number;
-      leg2: string;
-      leg2Odds: number;
-      combinedOdds: number;
-      combinedProb: number;
-      noteThai: string;
-    };
     handicapPick: string;
     handicapOdds: number;
     handicapLine?: string;
@@ -256,7 +333,6 @@ export interface CorrectScoreTip {
     over15Prob?: number;
   };
 
-  // 3-Day Miss Strategy Surgery & Dual-Mode System
   strategyAuditInsight?: {
     missedConsecutiveDays: number;
     reasoning: string;
@@ -279,7 +355,6 @@ export interface CorrectScoreTip {
     rationale?: string;
   };
 
-  // Daily 06:00 AM Thai Time (ICT) Automation Engine
   dailyReleaseInfo?: {
     scheduledReleaseTimeThai: string;
     releasedAtThai: string;
@@ -360,15 +435,16 @@ export interface TelegramDiagnostics {
 
 export interface TelegramNotificationConfig {
   isEnabled: boolean;
-  sendTimeThai: string; // "06:30"
+  sendTimeThai: string;
   botToken: string;
-  chatId: string; // Telegram User ID, Group ID (-...), or Channel (@... / -100...)
+  chatId: string;
   customWebhookUrl?: string;
   includeMarketComparison: boolean;
   lastSentDateKey: string;
   lastSentAt?: string;
   lastRealSentDateKey?: string;
   lastSimulatedDateKey?: string;
+  lastBlockedAlertDateKey?: string;
   lastBlockedReason?: string;
   lastErrorDetail?: string;
 }
@@ -385,7 +461,7 @@ export interface TelegramNotificationLog {
   apiResponseMsg: string;
 }
 
-// --- 1-MONTH MARKET PROBABILITY & STRATEGY COMPARISON TYPES ---
+// --- 1-MONTH BET BUILDER & MARKET COMPARISON TYPES ---
 
 export type MarketStrategyKey = 'X2_DC' | 'HANDICAP' | 'OVER_SCORE' | 'DUTCHING_3SCORE' | 'CORRECT_SCORE';
 
@@ -398,7 +474,7 @@ export interface MarketStrategyOutcome {
 
 export interface MonthlyBacktestMatch {
   id: string;
-  date: string; // Thai short e.g. "18 พ.ย."
+  date: string;
   isoDate: string;
   league: string;
   leagueFlag: string;
@@ -428,7 +504,7 @@ export interface MarketStrategySummary {
   maxLosingStreak: number;
   riskLevel: 'ULTRA_LOW' | 'LOW' | 'MODERATE' | 'HIGH' | 'EXTREME';
   riskLabelThai: string;
-  efficiencyScore: number; // Risk-adjusted score (0-100)
+  efficiencyScore: number;
   recommendedAllocationPercent: number;
   isTopWinRate?: boolean;
   isBestRiskReward?: boolean;
@@ -592,4 +668,3 @@ export interface OneXBetFilterReport {
   }[];
   fallbackUsed: boolean;
 }
-

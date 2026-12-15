@@ -270,15 +270,15 @@ export const PerformanceAudit: React.FC<PerformanceAuditProps> = ({ onAdvanceNex
       <div className="rounded-2xl border border-amber-500/30 bg-gradient-to-br from-slate-900 via-slate-900/95 to-amber-950/20 p-5 sm:p-7 shadow-2xl space-y-6">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-800">
           <div>
-            <div className="flex items-center gap-2 flex-wrap text-xs font-bold text-amber-400">
+            <div className="flex items-center gap-2 text-xs font-bold text-amber-400">
               <Scale className="w-4 h-4" />
               <span>1-MONTH PROBABILITY &amp; ROI BACKTEST ({marketData?.periodLabelThai || 'รอบ 1 เดือนล่าสุด · 30 แมตช์จริง'})</span>
             </div>
             <h2 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight mt-1">
-              วิเคราะห์ความน่าจะเป็นรอบ 1 เดือน: โพยแบบไหนเข้าบ่อยสุด &amp; เสี่ยงต่ำผลตอบแทนสูง
+              วิเคราะห์ความน่าจะเป็นรอบ 1 เดือน: ตลาดหลักที่ใช้ผสมบิล 1xBet Bet Builder
             </h2>
             <p className="text-xs sm:text-sm text-slate-400 mt-1">
-              เปรียบเทียบข้อมูลจริง 30 แมตช์ระหว่าง <b className="text-sky-300">X2 สองโอกาส</b>, <b className="text-emerald-300">Asian Handicap</b>, <b className="text-amber-300">Over Score</b>, <b className="text-purple-300">ดัตช์ชิ่ง 3 หน้า</b> และ <b className="text-rose-300">Correct Score หน้าเดียว</b> ด้วยทุนเท่ากันคู่ละ 1,000 บาท
+              เปรียบเทียบข้อมูลจริง 30 แมตช์ระหว่าง <b className="text-sky-300">X2 สองโอกาส</b>, <b className="text-emerald-300">Asian Handicap</b>, <b className="text-amber-300">Over Score</b>, <b className="text-purple-300">ดัตช์ชิ่ง 3 หน้า</b> และ <b className="text-rose-300">Correct Score</b> เพื่อคัดตลาดที่มี Edge สูงมาจัดชุดใน 1xBet Bet Builder
             </p>
           </div>
 

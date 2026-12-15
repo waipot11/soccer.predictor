@@ -139,7 +139,7 @@ export const MatchDetailModal: React.FC<MatchDetailModalProps> = ({ match, onClo
             {/* 4. Squad Depth & Key Absences */}
             <div className="p-4 rounded-xl bg-slate-950/50 border border-slate-800 space-y-2">
               <div className="flex items-center justify-between text-xs text-slate-400 font-semibold">
-                <span>4. สภาพทีม & ตัวเจ็บแบน</span>
+                <span>4. สภาพทีม &amp; ตัวเจ็บแบน</span>
                 <span className="text-emerald-400">น้ำหนัก 15%</span>
               </div>
               <div className="flex items-start gap-2 text-xs text-slate-300">
@@ -147,29 +147,34 @@ export const MatchDetailModal: React.FC<MatchDetailModalProps> = ({ match, onClo
                 <span>{match.keyInjuries}</span>
               </div>
               <p className="text-xs text-slate-400">
-                ไม่มีผู้เล่นหลักของฝั่งฟันธงที่ต้องหมุนเวียนลงแข่งกลางสัปดาห์ ความฟิตสมบูรณ์ 100%
+                สถิติประกอบ Bet Builder: เตะมุมคาด {match.tacticalAnalysis?.expectedCorners?.total ?? 9.5} · ยิงตรงกรอบ {match.tacticalAnalysis?.expectedShotsOnTarget?.total ?? 8.0} · ใบเหลือง {match.tacticalAnalysis?.expectedYellowCards?.total ?? 3.8}
               </p>
             </div>
           </div>
 
-          {/* 5. Probability Algorithm Breakdown */}
+          {/* 5. Active 1xBet Bet Builder & Probability Breakdown */}
           <div className="p-4 rounded-xl bg-slate-950/70 border border-emerald-500/30 space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-xs font-bold text-white">
                 <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                <span>ความแม่นยำทางสถิติของคู่นี้ (Win Probability)</span>
+                <span>ความสอดคล้องฉันทามติ 100 สถาบัน &amp; 1xBet Bet Builder</span>
               </div>
               <span className="text-lg font-extrabold text-emerald-400 tabular-nums">
-                {match.individualWinProbability}%
+                {match.consensusAgreementRate}%
               </span>
             </div>
 
-            <div className="w-full bg-slate-800 rounded-full h-2.5 overflow-hidden">
-              <div
-                className="bg-emerald-400 h-2.5 rounded-full"
-                style={{ width: `${match.individualWinProbability}%` }}
-              />
-            </div>
+            {match.activeBetBuilder && (
+              <div className="p-3 rounded-lg bg-slate-900 border border-slate-800 space-y-1.5 text-xs">
+                <div className="flex items-center justify-between font-bold text-emerald-300">
+                  <span>{match.activeBetBuilder.presetLabelThai}</span>
+                  <span className="font-mono tabular-nums">@{match.activeBetBuilder.combinedOdds.toFixed(2)}</span>
+                </div>
+                <div className="text-[11px] text-slate-300">
+                  {match.activeBetBuilder.selectedLegs.map((l) => l.labelThai).join(' + ')}
+                </div>
+              </div>
+            )}
 
             <p className="text-xs text-slate-300 leading-relaxed">
               {match.aiRationale}
