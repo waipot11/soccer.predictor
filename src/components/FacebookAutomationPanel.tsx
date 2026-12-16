@@ -128,6 +128,7 @@ export const FacebookAutomationPanel: React.FC<FacebookAutomationPanelProps> = (
   const [isSendingTelegram, setIsSendingTelegram] = useState<boolean>(false);
   const [isSimulating0630, setIsSimulating0630] = useState<boolean>(false);
   const [isDiagnosingTelegram, setIsDiagnosingTelegram] = useState<boolean>(false);
+  const [isSettingUpBot, setIsSettingUpBot] = useState<boolean>(false);
   const [diagnoseBotDetail, setDiagnoseBotDetail] = useState<string | null>(null);
   const [telegramBannerMsg, setTelegramBannerMsg] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   const [telegramPreviewCopied, setTelegramPreviewCopied] = useState<boolean>(false);
@@ -296,6 +297,27 @@ export const FacebookAutomationPanel: React.FC<FacebookAutomationPanelProps> = (
       showTelegramAlert('เกิดข้อผิดพลาดในการทดสอบรอบแจ้งเตือน', 'error');
     } finally {
       setIsSimulating0630(false);
+    }
+  };
+
+  const handleSetupTelegramBot = async () => {
+    try {
+      setIsSettingUpBot(true);
+      const res = await fetch('/api/telegram/setup-bot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      showTelegramAlert(
+        data.message || (data.success ? 'เปิดใช้งานปุ่มสั่งงานใน Telegram สำเร็จ!' : 'ไม่สามารถตั้งค่าปุ่มได้'),
+        data.success ? 'success' : 'error'
+      );
+    } catch (err) {
+      console.error(err);
+      showTelegramAlert('เกิดข้อผิดพลาดในการตั้งค่าปุ่มควบคุมใน Telegram', 'error');
+    } finally {
+      setIsSettingUpBot(false);
     }
   };
 
@@ -529,6 +551,14 @@ ${config.hashtags.join(' ')}`;
               <span>{isSimulating0630 ? 'กำลังทดสอบรอบ...' : '⏰ ทดสอบรอบแจ้งเตือน'}</span>
             </button>
             <button
+              onClick={handleSetupTelegramBot}
+              disabled={isSettingUpBot}
+              className="text-xs px-4 py-2 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-extrabold transition-all shadow-md shadow-emerald-400/20 cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+            >
+              <Zap className={`w-3.5 h-3.5 ${isSettingUpBot ? 'animate-spin' : ''}`} />
+              <span>{isSettingUpBot ? 'กำลังเปิดปุ่มใน Telegram...' : '🤖 ส่งแผงปุ่มสั่งงานเข้า Telegram'}</span>
+            </button>
+            <button
               onClick={() => handleSendTelegramNow(0)}
               disabled={isSendingTelegram}
               className="text-xs px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold transition-all shadow-md shadow-sky-500/20 cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
@@ -642,6 +672,17 @@ ${config.hashtags.join(' ')}`;
             </div>
 
             <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 text-[11px] text-slate-300 space-y-1.5">
+              <div className="font-bold text-emerald-300 flex items-center gap-1.5">
+                <Zap className="w-3.5 h-3.5" />
+                <span>ปุ่มสั่งงานใน Telegram (ไม่ต้องสลับเข้าเว็บแอป)</span>
+              </div>
+              <p className="text-slate-300 leading-relaxed">
+                ทุกข้อความที่ส่งเข้า Telegram จะมีปุ่มกดใต้โพยให้เลือกทันที: <b>📅 ดึงโพยวันนี้</b>, <b>⏭️ โหลดรอบต่อไป (+1 วัน)</b>, <b>🎲 สุ่มคู่เด่น 1xBet</b>, <b>🔄 ซิงค์ตารางจริงสด</b> และ <b>📋 ตารางวันนี้ + พรุ่งนี้</b><br />
+                หรือพิมพ์ส่งคู่ทีมในแชต Telegram ได้เลย เช่น <code className="bg-slate-900 px-1 rounded text-emerald-300">Napoli vs Girona</code> / <code className="bg-slate-900 px-1 rounded text-amber-300">/odds 1.82</code> แล้วแอปจะประมวลผลส่งกลับในแชตทันทีครับ
+              </p>
+            </div>
+
+            <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 text-[11px] text-slate-300 space-y-1.5">
               <div className="font-bold text-sky-300 flex items-center gap-1.5">
                 <HelpCircle className="w-3.5 h-3.5" />
                 <span>วิธีตั้งค่า Telegram Bot ถาวรบน Vercel</span>
@@ -649,7 +690,7 @@ ${config.hashtags.join(' ')}`;
               <p className="text-slate-400 leading-relaxed">
                 1) ทัก <span className="text-sky-300 font-mono font-bold">@BotFather</span> ใน Telegram พิมพ์ <code className="bg-slate-900 px-1 rounded text-emerald-300">/newbot</code> เพื่อรับ <b>Bot Token</b><br />
                 2) ทัก <span className="text-sky-300 font-mono font-bold">@userinfobot</span> หรือ <span className="text-sky-300 font-mono">@getidsbot</span> เพื่อดูเลขกลุ่ม (<code className="bg-slate-900 px-1 rounded">-100...</code>)<br />
-                3) แนะนำใส่ใน Vercel Environment Variables (<code className="text-emerald-300">TELEGRAM_BOT_TOKEN</code>, <code className="text-emerald-300">TELEGRAM_CHAT_ID</code>) และเพิ่ม Upstash Redis ฟรีใน Vercel Storage เพื่อให้ข้อมูลซิงค์ข้ามรอบถาวร
+                3) แนะนำใส่ใน Vercel Environment Variables (<code className="text-emerald-300">TELEGRAM_BOT_TOKEN</code>, <code className="text-emerald-300">TELEGRAM_CHAT_ID</code>) และกดปุ่ม <b>ส่งแผงปุ่มสั่งงานเข้า Telegram</b> บนโดเมน Vercel เพื่อผูก Webhook ถาวร
               </p>
             </div>
           </div>

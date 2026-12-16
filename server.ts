@@ -4611,6 +4611,54 @@ async function sendTelegramPlainWarning(messageText: string): Promise<void> {
   }
 }
 
+function buildTelegramInlineKeyboard() {
+  return {
+    inline_keyboard: [
+      [
+        { text: '📅 ดึงโพยวันนี้', callback_data: 'kickai:today' },
+        { text: '⏭️ โหลดรอบต่อไป (+1 วัน)', callback_data: 'kickai:nextday' },
+      ],
+      [
+        { text: '🎲 สุ่มคู่เด่น 1xBet', callback_data: 'kickai:random' },
+        { text: '🔄 ซิงค์ตารางจริงสด', callback_data: 'kickai:sync' },
+      ],
+      [
+        { text: '📋 ตารางวันนี้ + พรุ่งนี้', callback_data: 'kickai:list' },
+      ],
+    ],
+  };
+}
+
+async function sendTelegramInteractiveMessage(
+  targetChatId: string | number,
+  textHtml: string,
+  withKeyboard: boolean = true
+): Promise<{ ok: boolean; messageId?: number; description?: string }> {
+  if (!telegramConfig.botToken || !targetChatId) {
+    return { ok: false, description: 'Missing TELEGRAM_BOT_TOKEN or chat_id' };
+  }
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${telegramConfig.botToken}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: targetChatId,
+        text: textHtml,
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+        ...(withKeyboard ? { reply_markup: buildTelegramInlineKeyboard() } : {}),
+      }),
+    });
+    const json: any = await res.json().catch(() => ({}));
+    if (res.ok && json.ok !== false) {
+      return { ok: true, messageId: json.result?.message_id };
+    }
+    return { ok: false, description: json.description || `HTTP ${res.status}` };
+  } catch (err: any) {
+    return { ok: false, description: err?.message || 'Network error' };
+  }
+}
+
 async function sendTelegramGoldenNotification(
   triggerType: 'DAILY_0630_CRON' | 'MANUAL_TEST' | 'UPTIMEROBOT_CRON',
   options?: {
@@ -4642,6 +4690,7 @@ async function sendTelegramGoldenNotification(
           text: textMsg,
           parse_mode: 'HTML',
           disable_web_page_preview: true,
+          reply_markup: buildTelegramInlineKeyboard(),
         }),
       });
       const tgJson: any = await tgRes.json().catch(() => ({}));
@@ -5966,6 +6015,7 @@ app.post('/api/telegram/config', async (req, res) => {
     lastErrorDetail: '',
   };
   savePersistedState();
+  startTelegramPollingLoop();
 
   // If credentials were just saved and it's already past scheduled time without a real delivery today, catch up now!
   const catchUp = await checkAndTriggerDaily0630Telegram('CONFIG_SAVED_CATCHUP').catch(() => null);
@@ -6031,6 +6081,600 @@ app.all('/api/telegram/diagnose', async (_req, res) => {
     catchUp,
     logs: telegramLogs,
     config: telegramConfig,
+  });
+});
+
+// 8.2 Two-Way Interactive Telegram Bot Engine (Webhook for Vercel + Polling for local/preview + Inline Buttons)
+const processedTelegramUpdateIds = new Set<number>();
+
+const THAI_TO_EN_CLUB_ALIASES: Array<[string, string]> = [
+  ['ลิเวอร์พูล', 'liverpool'],
+  ['นาโปลี', 'napoli'],
+  ['บอร์นมัธ', 'bournemouth'],
+  ['ฟิออเรนตินา', 'fiorentina'],
+  ['ฟิออเรนติน่า', 'fiorentina'],
+  ['คริสตัลพาเลซ', 'crystal palace'],
+  ['คริสตัล พาเลซ', 'crystal palace'],
+  ['ซันเดอร์แลนด์', 'sunderland'],
+  ['จิโรนา', 'girona'],
+  ['จิโรน่า', 'girona'],
+  ['คิโรน่า', 'girona'],
+  ['อลาเบส', 'alaves'],
+  ['เดปอร์ติโบอลาเบส', 'alaves'],
+  ['อาร์เซนอล', 'arsenal'],
+  ['เชลซี', 'chelsea'],
+  ['แมนซิตี้', 'manchester city'],
+  ['แมนยู', 'manchester united'],
+  ['สเปอร์ส', 'tottenham'],
+  ['แอสตันวิลลา', 'aston villa'],
+  ['นิวคาสเซิล', 'newcastle'],
+  ['บาร์เซโลนา', 'barcelona'],
+  ['เรอัลมาดริด', 'real madrid'],
+  ['แอตมาดริด', 'atletico'],
+  ['บาเยิร์น', 'bayern'],
+  ['ดอร์ทมุนด์', 'dortmund'],
+  ['อินเตอร์', 'inter'],
+  ['มิลาน', 'milan'],
+  ['ยูเวนตุส', 'juventus'],
+  ['เปแอสเช', 'paris'],
+];
+
+function normalizeClubQuery(raw: string): string {
+  let s = raw.toLowerCase().trim();
+  for (const [th, en] of THAI_TO_EN_CLUB_ALIASES) {
+    if (s.includes(th)) s = s.replace(th, en);
+  }
+  return s.replace(/\([^)]*\)/g, '').replace(/[^a-z0-9ก-๙\s]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function buildTelegramMenuHtml(thaiInfo: ThaiDateInfo): string {
+  return [
+    `🎛️ <b>แผงควบคุม KickAI · 1xBet ใน Telegram</b>`,
+    `📅 รอบปัจจุบัน: <b>${escapeTelegramHtml(thaiInfo.fullThaiDateString)}</b>`,
+    `━━━━━━━━━━━━━━━━━━━━`,
+    `👇 <b>กดปุ่มด้านล่างเพื่อประมวลผลและรับโพยกลับในแชตนี้ทันที:</b>`,
+    `• <b>📅 ดึงโพยวันนี้</b> (/today) — โพยหลัก + วิธีจัดทีม 1xBet`,
+    `• <b>⏭️ โหลดรอบต่อไป (+1 วัน)</b> (/next) — ดึงตารางและโพยพรุ่งนี้`,
+    `• <b>🎲 สุ่มคู่เด่น 1xBet</b> (/random) — คัดคู่เด่นอื่นจากตารางจริง`,
+    `• <b>🔄 ซิงค์ตารางจริงสด</b> (/sync) — ดึงผล/ราคาและคู่ใหม่ล่าสุด`,
+    `• <b>📋 ตารางวันนี้ + พรุ่งนี้</b> (/list) — ดูคู่จริงทั้งหมดที่มี`,
+    `━━━━━━━━━━━━━━━━━━━━`,
+    `✍️ <b>หรือพิมพ์ส่งคู่ทีมมาให้ระบบวิเคราะห์ได้ทันที:</b>`,
+    `เช่น <code>Napoli vs Sunderland</code> หรือ <code>ลิเวอร์พูล vs บอร์นมัธ</code>`,
+    `หรือแก้ค่าน้ำจริง: <code>/odds 1.82</code>`,
+  ].join('\n');
+}
+
+function formatTelegramScheduleOverviewHtml(
+  todaySlate: Awaited<ReturnType<typeof resolveSlateForDayOffset>>,
+  nextSlate: Awaited<ReturnType<typeof resolveSlateForDayOffset>>
+): string {
+  const formatMatches = (pool: MatchFixture[]) => {
+    const valid = pool.filter((m) => !m.id.startsWith('needs-live-sync-'));
+    if (valid.length === 0) return ['  • ยังไม่พบตารางแข่งจริงที่ยืนยันในรอบนี้'];
+    return valid.slice(0, 8).map((m, idx) => {
+      const kick = new Date(m.kickOffTime).toLocaleTimeString('th-TH', {
+        hour: '2-digit',
+        minute: '2-digit',
+        timeZone: 'Asia/Bangkok',
+      });
+      return `  ${idx + 1}. <b>${escapeTelegramHtml(m.homeTeam)}</b> vs <b>${escapeTelegramHtml(
+        m.awayTeam
+      )}</b> (${escapeTelegramHtml(kick)} น. · xG ${m.homexG.toFixed(2)}:${m.awayxG.toFixed(2)})`;
+    });
+  };
+
+  return [
+    `📋 <b>ตารางแข่งขันจริง 1xBet ตัวสร้างเดิมพัน</b>`,
+    `━━━━━━━━━━━━━━━━━━━━`,
+    `📅 <b>วันนี้ (${escapeTelegramHtml(todaySlate.thaiInfo.fullThaiDateString)}):</b>`,
+    ...formatMatches(todaySlate.pool),
+    ``,
+    `⏭️ <b>รอบต่อไป +1 วัน (${escapeTelegramHtml(nextSlate.thaiInfo.fullThaiDateString)}):</b>`,
+    ...formatMatches(nextSlate.pool),
+    `━━━━━━━━━━━━━━━━━━━━`,
+    `💡 พิมพ์ชื่อ 2 ทีมส่งมาได้เลย (เช่น <code>Napoli vs Girona</code>) หรือกดปุ่มด้านล่าง`,
+  ].join('\n');
+}
+
+async function analyzeTelegramFreeformMatchText(rawText: string): Promise<string> {
+  const cleaned = rawText
+    .replace(/^\/analyze\s*/i, '')
+    .replace(/^วิเคราะห์\s*/i, '')
+    .trim();
+
+  const splitMatch = cleaned.split(/\s+(?:vs\.?|พบ|ปะทะ)\s+/i);
+  if (splitMatch.length < 2) {
+    return buildTelegramMenuHtml(currentThaiDateInfo);
+  }
+
+  const leftTokens = splitMatch[0]
+    .replace(/^(ทีม\s*1|ฝั่งต่อ)\s*[:：]?\s*/i, '')
+    .split(/[+,|/]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const rightTokens = splitMatch
+    .slice(1)
+    .join(' vs ')
+    .replace(/^(ทีม\s*2|ฝั่งรอง)\s*[:：]?\s*/i, '')
+    .split(/[+,|/]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const todaySlate = await resolveSlateForDayOffset(0);
+  const nextSlate = await resolveSlateForDayOffset(1);
+  const combinedPool = [...todaySlate.pool, ...nextSlate.pool].filter(
+    (m) => !m.id.startsWith('needs-live-sync-')
+  );
+  const allSlots = extractBetConstructorTeamSlots(combinedPool);
+
+  const matchSlot = (token: string): BetConstructorTeamSlot | undefined => {
+    const norm = normalizeClubQuery(token);
+    if (!norm || norm.length < 2) return undefined;
+    return (
+      allSlots.find((s) => s.teamName.toLowerCase() === norm) ||
+      allSlots.find((s) => s.teamName.toLowerCase().includes(norm) || norm.includes(s.teamName.toLowerCase()))
+    );
+  };
+
+  const t1Matched = leftTokens.map(matchSlot).filter((s): s is BetConstructorTeamSlot => Boolean(s));
+  const t2Matched = rightTokens.map(matchSlot).filter((s): s is BetConstructorTeamSlot => Boolean(s));
+
+  if (t1Matched.length > 0 && t2Matched.length > 0) {
+    const evalRes = evaluateBetConstructor(
+      combinedPool,
+      t1Matched.map((s) => s.slotId),
+      t2Matched.map((s) => s.slotId),
+      undefined,
+      'CUSTOM',
+      'วิเคราะห์ตามทีมที่คุณส่งเข้า Telegram'
+    );
+    if (evalRes.isValid) {
+      return [
+        `🧩 <b>[KickAI · ผลวิเคราะห์จากข้อความ Telegram]</b>`,
+        `🔵 <b>ฝั่ง ทีม 1:</b> ${evalRes.team1
+          .map((t) => `${escapeTelegramHtml(t.teamName)} (xG ${t.expectedGoals.toFixed(2)})`)
+          .join(' + ')}`,
+        `🔴 <b>ฝั่ง ทีม 2:</b> ${evalRes.team2
+          .map((t) => `${escapeTelegramHtml(t.teamName)} (xG ${t.expectedGoals.toFixed(2)})`)
+          .join(' + ')}`,
+        `━━━━━━━━━━━━━━━━━━━━`,
+        `📊 <b>ผลรวม xG:</b> ${evalRes.team1TotalXg.toFixed(2)} vs ${evalRes.team2TotalXg.toFixed(
+          2
+        )} · คาดสกอร์ <code>${escapeTelegramHtml(evalRes.expectedVirtualScore)}</code>`,
+        `🎯 <b>ตลาดแนะนำทำกำไร (@1.45+):</b> <u>${escapeTelegramHtml(evalRes.primaryMarket.labelThai)}</u>`,
+        `💰 <b>ราคาประเมิน:</b> <b>@${evalRes.primaryMarket.odds.toFixed(2)}</b> | โอกาสเข้า <b>${
+          evalRes.primaryMarket.probability
+        }%</b> (คุ้มทุน ${evalRes.primaryMarket.breakEvenRate}%)`,
+        `🛡️ <b>ฉันทามติ 100 สถาบัน:</b> ${evalRes.consensusRate}%`,
+      ].join('\n');
+    }
+  }
+
+  // Fallback Poisson calculation for arbitrary custom teams typed by user
+  const parseSideXg = (tokens: string[], defaultXg: number) => {
+    let total = 0;
+    const names: string[] = [];
+    for (const tk of tokens) {
+      const numMatch = tk.match(/(\d+(?:\.\d+)?)/);
+      const matched = matchSlot(tk);
+      const nameClean = tk.replace(/\([^)]*\)/g, '').replace(/\d+(?:\.\d+)?/g, '').trim() || tk;
+      names.push(matched ? matched.teamName : nameClean);
+      if (numMatch) {
+        const val = Number(numMatch[1]);
+        // If user pasted 1x2 odds (>1.05) vs xG hint, convert reasonable odds to implied xG or use xG directly
+        total += val >= 1.15 && val <= 15 && tk.includes('@') ? Math.max(0.45, Math.min(2.6, 2.2 / val)) : Math.max(0.4, Math.min(3.5, val));
+      } else if (matched) {
+        total += matched.expectedGoals;
+      } else {
+        total += defaultXg;
+      }
+    }
+    return { names, xg: parseFloat(Math.max(0.45, total).toFixed(2)) };
+  };
+
+  const side1 = parseSideXg(leftTokens, 1.65);
+  const side2 = parseSideXg(rightTokens, 1.05);
+  const MAX_G = 10;
+  const p1 = Array.from({ length: MAX_G + 1 }, (_, k) => poissonPmf(k, side1.xg));
+  const p2 = Array.from({ length: MAX_G + 1 }, (_, m) => poissonPmf(m, side2.xg));
+  let w1 = 0;
+  let draw = 0;
+  let w2 = 0;
+  let o25 = 0;
+  let bestG1 = 1;
+  let bestG2 = 0;
+  let bestP = -1;
+  for (let g1 = 0; g1 <= MAX_G; g1++) {
+    for (let g2 = 0; g2 <= MAX_G; g2++) {
+      const p = p1[g1] * p2[g2];
+      if (p > bestP) {
+        bestP = p;
+        bestG1 = g1;
+        bestG2 = g2;
+      }
+      if (g1 > g2) w1 += p;
+      else if (g1 === g2) draw += p;
+      else w2 += p;
+      if (g1 + g2 >= 3) o25 += p;
+    }
+  }
+  const candidates = [
+    { label: 'ทีม 1 ชนะ (W1)', prob: w1 * 100 },
+    { label: 'ทีม 2 ชนะ (W2)', prob: w2 * 100 },
+    { label: 'สกอร์รวม Over 2.5', prob: o25 * 100 },
+  ].map((c) => {
+    const p = Math.max(0.08, Math.min(0.92, c.prob / 100));
+    const odds = Number(Math.max(1.08, Math.min(12.0, 0.948 / p)).toFixed(2));
+    return { ...c, odds, probRounded: Number(c.prob.toFixed(1)) };
+  });
+  const bestPick =
+    candidates.filter((c) => c.odds >= 1.45 && c.odds <= 2.45).sort((a, b) => b.probRounded - a.probRounded)[0] ||
+    candidates[0];
+
+  return [
+    `🧩 <b>[KickAI · วิเคราะห์คู่ที่คุณส่งเข้า Telegram]</b>`,
+    `🔵 <b>ทีม 1:</b> ${escapeTelegramHtml(side1.names.join(' + '))} (xG ${side1.xg.toFixed(2)})`,
+    `🔴 <b>ทีม 2:</b> ${escapeTelegramHtml(side2.names.join(' + '))} (xG ${side2.xg.toFixed(2)})`,
+    `━━━━━━━━━━━━━━━━━━━━`,
+    `📊 คาดสกอร์: <code>${bestG1} - ${bestG2}</code> (W1 ${(w1 * 100).toFixed(1)}% · X ${(draw * 100).toFixed(1)}% · W2 ${(w2 * 100).toFixed(1)}%)`,
+    `🎯 <b>ตลาดแนะนำทำกำไร:</b> <u>${escapeTelegramHtml(bestPick.label)}</u>`,
+    `💰 <b>ราคาประเมิน:</b> <b>@${bestPick.odds.toFixed(2)}</b> | โอกาสเข้า <b>${bestPick.probRounded}%</b>`,
+  ].join('\n');
+}
+
+async function executeTelegramAction(
+  actionKey: 'today' | 'nextday' | 'random' | 'sync' | 'list' | 'menu',
+  targetChatId: string | number
+): Promise<{ ok: boolean; replyHtml: string }> {
+  let replyHtml = '';
+  if (actionKey === 'menu') {
+    replyHtml = buildTelegramMenuHtml(currentThaiDateInfo);
+  } else if (actionKey === 'today') {
+    const slate = await resolveSlateForDayOffset(0);
+    replyHtml = formatTelegramGoldenMatchMessage(slate.tip, { isAdvanceNextDay: false });
+  } else if (actionKey === 'nextday') {
+    const nextThai = computeThaiBettingDate(Date.now(), 1);
+    await ensureRealFixturesLoadedForDate(nextThai, { forceRefresh: false });
+    const slate = await resolveSlateForDayOffset(1);
+    if (slate.verificationSource === 'NEEDS_LIVE_SYNC') {
+      replyHtml = [
+        `⏭️ <b>รอบต่อไป (+1 วัน · ${escapeTelegramHtml(slate.thaiInfo.fullThaiDateString)})</b>`,
+        `⚠️ ยังไม่พบโปรแกรมแข่งจริงรอบพรุ่งนี้ในฟีดโลกขณะนี้ (ระบบจะซิงค์ให้อัตโนมัติทันทีที่มีคู่แข่งประกาศ)`,
+        `💡 คุณสามารถพิมพ์ชื่อ 2 ทีมส่งมาในแชตนี้ (เช่น <code>Napoli vs Arsenal</code>) เพื่อให้ประมวลผลทันทีได้ครับ`,
+      ].join('\n');
+    } else {
+      replyHtml = formatTelegramGoldenMatchMessage(slate.tip, { isAdvanceNextDay: true });
+    }
+  } else if (actionKey === 'random') {
+    const slate = await resolveSlateForDayOffset(0);
+    const { selected } = getRandomBestMatchWithReport(slate.tip.selectedMatch.id, undefined, slate.pool);
+    selectedMatchIdByDateKey[slate.thaiInfo.dateKey] = selected.id;
+    const updatedTip = buildCorrectScoreTip(selected, slate.thaiInfo, slate.pool, {
+      source: slate.verificationSource,
+      note: slate.verificationNote,
+    });
+    currentCorrectScoreTip = updatedTip;
+    currentAccumulator.correctScoreTip = updatedTip;
+    savePersistedState();
+    await flushKVSave();
+    replyHtml = formatTelegramGoldenMatchMessage(updatedTip, { isAdvanceNextDay: false });
+  } else if (actionKey === 'sync') {
+    await ensureRealFixturesLoadedForDate(computeThaiBettingDate(Date.now(), 0), { forceRefresh: true });
+    await ensureRealFixturesLoadedForDate(computeThaiBettingDate(Date.now(), 1), { forceRefresh: true });
+    const slate = await resolveSlateForDayOffset(0);
+    const nextSlate = await resolveSlateForDayOffset(1);
+    const nextCount = nextSlate.pool.filter((m) => !m.id.startsWith('needs-live-sync-')).length;
+    const todayCount = slate.pool.filter((m) => !m.id.startsWith('needs-live-sync-')).length;
+    replyHtml = `${formatTelegramGoldenMatchMessage(slate.tip, { isAdvanceNextDay: false })}\n\n🔄 <b>ซิงค์ตารางจริงล่าสุดแล้ว:</b> วันนี้ ${todayCount} คู่ · รอบต่อไป ${nextCount} คู่`;
+  } else if (actionKey === 'list') {
+    const [todaySlate, nextSlate] = await Promise.all([resolveSlateForDayOffset(0), resolveSlateForDayOffset(1)]);
+    replyHtml = formatTelegramScheduleOverviewHtml(todaySlate, nextSlate);
+  }
+
+  const sent = await sendTelegramInteractiveMessage(targetChatId, replyHtml, true);
+  return { ok: sent.ok, replyHtml };
+}
+
+async function handleTelegramIncomingUpdate(update: any): Promise<{ handled: boolean; action?: string }> {
+  if (!update || typeof update !== 'object') return { handled: false };
+  const updateId = typeof update.update_id === 'number' ? update.update_id : undefined;
+  if (updateId !== undefined) {
+    if (processedTelegramUpdateIds.has(updateId)) return { handled: false };
+    processedTelegramUpdateIds.add(updateId);
+    if (processedTelegramUpdateIds.size > 400) {
+      const first = processedTelegramUpdateIds.values().next().value;
+      if (first !== undefined) processedTelegramUpdateIds.delete(first);
+    }
+  }
+
+  if (update.callback_query) {
+    const cq = update.callback_query;
+    const data = String(cq.data || '');
+    const chatId = cq.message?.chat?.id || telegramConfig.chatId;
+    if (telegramConfig.botToken && cq.id) {
+      fetch(`https://api.telegram.org/bot${telegramConfig.botToken}/answerCallbackQuery`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ callback_query_id: cq.id, text: 'กำลังประมวลผลโพย KickAI...' }),
+      }).catch(() => null);
+    }
+    if (!chatId) return { handled: false };
+    const actionMap: Record<string, 'today' | 'nextday' | 'random' | 'sync' | 'list' | 'menu'> = {
+      'kickai:today': 'today',
+      'kickai:nextday': 'nextday',
+      'kickai:random': 'random',
+      'kickai:sync': 'sync',
+      'kickai:list': 'list',
+      'kickai:menu': 'menu',
+    };
+    const actionKey = actionMap[data];
+    if (actionKey) {
+      await executeTelegramAction(actionKey, chatId);
+      return { handled: true, action: actionKey };
+    }
+    return { handled: false };
+  }
+
+  const msg = update.message || update.channel_post;
+  if (!msg) return { handled: false };
+  const text = String(msg.text || msg.caption || '').trim();
+  const chatId = msg.chat?.id;
+  if (!text || !chatId) return { handled: false };
+
+  // Ignore bot's own messages
+  if (msg.from?.is_bot) return { handled: false };
+
+  const lower = text.toLowerCase();
+  if (/^(\/start|\/menu|\/help|เมนู|คำสั่ง)/i.test(lower)) {
+    await executeTelegramAction('menu', chatId);
+    return { handled: true, action: 'menu' };
+  }
+  if (/^(\/today|วันนี้|คู่วันนี้|โพยวันนี้|ดึงโพยวันนี้)/i.test(lower)) {
+    await executeTelegramAction('today', chatId);
+    return { handled: true, action: 'today' };
+  }
+  if (/^(\/next|รอบต่อไป|โหลดรอบต่อไป|รอบถัดไป|วันถัดไป|พรุ่งนี้|คู่พรุ่งนี้)/i.test(lower)) {
+    await executeTelegramAction('nextday', chatId);
+    return { handled: true, action: 'nextday' };
+  }
+  if (/^(\/random|สุ่ม|สุ่มคู่)/i.test(lower)) {
+    await executeTelegramAction('random', chatId);
+    return { handled: true, action: 'random' };
+  }
+  if (/^(\/sync|ซิงค์|อัปเดตตาราง)/i.test(lower)) {
+    await executeTelegramAction('sync', chatId);
+    return { handled: true, action: 'sync' };
+  }
+  if (/^(\/list|ตาราง|ทุกคู่)/i.test(lower)) {
+    await executeTelegramAction('list', chatId);
+    return { handled: true, action: 'list' };
+  }
+
+  const oddsMatch = text.match(/^(?:\/odds|ค่าน้ำ)\s+(\d+(?:\.\d+)?)/i);
+  if (oddsMatch) {
+    const customOdds = Number(oddsMatch[1]);
+    if (Number.isFinite(customOdds) && customOdds >= 1.02 && customOdds <= 50) {
+      const slate = await resolveSlateForDayOffset(0);
+      const bc = slate.tip.betConstructor;
+      if (bc && bc.isValid) {
+        const updatedEval = evaluateBetConstructor(
+          slate.pool,
+          bc.team1.map((t) => t.slotId),
+          bc.team2.map((t) => t.slotId),
+          bc.primaryMarket.id,
+          bc.presetKey,
+          bc.presetLabelThai,
+          customOdds
+        );
+        savedBetConstructorCache[slate.thaiInfo.dateKey] = {
+          team1SlotIds: updatedEval.team1.map((t) => t.slotId),
+          team2SlotIds: updatedEval.team2.map((t) => t.slotId),
+          marketId: updatedEval.primaryMarket.id,
+          presetKey: updatedEval.presetKey,
+          customMarketOdds: updatedEval.customOddsOverride,
+        };
+        const updatedTip = buildCorrectScoreTip(slate.tip.selectedMatch, slate.thaiInfo, slate.pool, {
+          source: slate.verificationSource,
+          note: slate.verificationNote,
+        });
+        currentCorrectScoreTip = updatedTip;
+        currentAccumulator.correctScoreTip = updatedTip;
+        savePersistedState();
+        await flushKVSave();
+        await sendTelegramInteractiveMessage(
+          chatId,
+          formatTelegramGoldenMatchMessage(updatedTip, { isAdvanceNextDay: false }),
+          true
+        );
+        return { handled: true, action: 'odds_override' };
+      }
+    }
+  }
+
+  if (/\bvs\.?\b|พบ|ปะทะ|^\/analyze/i.test(text)) {
+    const analyzedHtml = await analyzeTelegramFreeformMatchText(text);
+    await sendTelegramInteractiveMessage(chatId, analyzedHtml, true);
+    return { handled: true, action: 'analyze_text' };
+  }
+
+  // In private chats, any direct unrecognized prompt shows quick interactive buttons
+  if (msg.chat?.type === 'private') {
+    await executeTelegramAction('menu', chatId);
+    return { handled: true, action: 'menu_fallback' };
+  }
+
+  return { handled: false };
+}
+
+let telegramPollingActive = false;
+let telegramPollingOffset = 0;
+
+function isLocalOrPreviewHost(host: string): boolean {
+  const lower = (host || '').toLowerCase();
+  return (
+    !lower ||
+    lower.includes('localhost') ||
+    lower.includes('127.0.0.1') ||
+    lower.includes('0.0.0.0') ||
+    lower.includes('ais-dev-') ||
+    lower.includes('ais-pre-')
+  );
+}
+
+async function registerTelegramBotCommands(): Promise<void> {
+  if (!telegramConfig.botToken) return;
+  await fetch(`https://api.telegram.org/bot${telegramConfig.botToken}/setMyCommands`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      commands: [
+        { command: 'menu', description: 'เปิดปุ่มควบคุม KickAI 1xBet' },
+        { command: 'today', description: 'ดึงโพย ตัวสร้างเดิมพัน วันนี้' },
+        { command: 'next', description: 'โหลดโพยรอบต่อไป (+1 วัน)' },
+        { command: 'random', description: 'สุ่มคัดคู่เด่น 1xBet ใหม่' },
+        { command: 'sync', description: 'ซิงค์ตารางแข่งขันจริงสด' },
+        { command: 'list', description: 'ดูตารางแข่งจริงวันนี้และพรุ่งนี้' },
+      ],
+    }),
+  }).catch(() => null);
+}
+
+function startTelegramPollingLoop(): void {
+  if (IS_VERCEL || telegramPollingActive || process.env.DISABLE_TELEGRAM_POLLING === 'true') return;
+  if (!telegramConfig.botToken) return;
+  telegramPollingActive = true;
+
+  (async () => {
+    try {
+      const infoRes = await fetch(`https://api.telegram.org/bot${telegramConfig.botToken}/getWebhookInfo`);
+      const infoJson: any = await infoRes.json().catch(() => ({}));
+      const existingUrl = String(infoJson?.result?.url || '');
+      if (existingUrl && !isLocalOrPreviewHost(existingUrl)) {
+        // Production Vercel webhook is already active — do not poll getUpdates to avoid 409 conflict
+        console.log(`[Telegram Bot] External webhook active (${existingUrl}); skipping local getUpdates polling.`);
+        telegramPollingActive = false;
+        return;
+      }
+
+      await registerTelegramBotCommands();
+      // Sync initial offset to ignore old pre-boot text chatter while staying ready for live clicks
+      const initRes = await fetch(
+        `https://api.telegram.org/bot${telegramConfig.botToken}/getUpdates?timeout=0&limit=50`
+      );
+      const initJson: any = await initRes.json().catch(() => ({}));
+      if (Array.isArray(initJson?.result) && initJson.result.length > 0) {
+        const lastUpdate = initJson.result[initJson.result.length - 1];
+        telegramPollingOffset = Number(lastUpdate.update_id) + 1;
+      }
+      console.log('[Telegram Bot] Background interactive button polling active (non-Vercel mode).');
+    } catch {
+      // ignore initial check error
+    }
+
+    const timer = setInterval(async () => {
+      if (!telegramPollingActive || !telegramConfig.botToken) return;
+      try {
+        const res = await fetch(
+          `https://api.telegram.org/bot${telegramConfig.botToken}/getUpdates?offset=${telegramPollingOffset}&timeout=0&limit=25`
+        );
+        if (res.status === 409) {
+          console.log('[Telegram Bot] Webhook active elsewhere (HTTP 409); stopping local polling.');
+          telegramPollingActive = false;
+          clearInterval(timer);
+          return;
+        }
+        const json: any = await res.json().catch(() => ({}));
+        if (json?.ok && Array.isArray(json.result) && json.result.length > 0) {
+          for (const upd of json.result) {
+            if (typeof upd.update_id === 'number') {
+              telegramPollingOffset = Math.max(telegramPollingOffset, upd.update_id + 1);
+            }
+            await handleTelegramIncomingUpdate(upd).catch((err) =>
+              console.warn('[Telegram Update Error]', err)
+            );
+          }
+        }
+      } catch {
+        // transient network poll error
+      }
+    }, 3500);
+  })();
+}
+
+// Telegram Incoming Webhook Endpoint (for Vercel Production two-way buttons & chat messages)
+app.post('/api/telegram/webhook', async (req, res) => {
+  try {
+    await handleTelegramIncomingUpdate(req.body);
+  } catch (err) {
+    console.warn('[Telegram Webhook Handler Error]', err);
+  }
+  res.status(200).json({ ok: true });
+});
+
+// Register Telegram Bot Commands + Webhook (on public Vercel URL) + Send Interactive Menu to Chat
+app.post('/api/telegram/setup-bot', async (req, res) => {
+  if (!telegramConfig.botToken) {
+    res.status(400).json({
+      success: false,
+      message: 'กรุณาระบุ Telegram Bot Token ก่อนเปิดใช้งานปุ่มควบคุมใน Telegram',
+    });
+    return;
+  }
+
+  await registerTelegramBotCommands();
+
+  const forwardedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '');
+  const requestedUrl = String(req.body?.webhookUrl || '').trim();
+  const candidateWebhook =
+    requestedUrl ||
+    (!isLocalOrPreviewHost(forwardedHost) ? `https://${forwardedHost}/api/telegram/webhook` : '');
+
+  let mode: 'WEBHOOK' | 'POLLING' = 'POLLING';
+  let webhookMsg = 'เปิดรับคำสั่งและปุ่มกดแบบ Live Polling บนเซิร์ฟเวอร์เรียบร้อย';
+
+  if (candidateWebhook && !isLocalOrPreviewHost(candidateWebhook)) {
+    const whRes = await fetch(`https://api.telegram.org/bot${telegramConfig.botToken}/setWebhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url: candidateWebhook,
+        allowed_updates: ['message', 'channel_post', 'callback_query'],
+      }),
+    });
+    const whJson: any = await whRes.json().catch(() => ({}));
+    if (whRes.ok && whJson.ok) {
+      mode = 'WEBHOOK';
+      webhookMsg = `ผูก Telegram Webhook ถาวรเข้ากับ ${candidateWebhook} สำเร็จ!`;
+    } else {
+      webhookMsg = `ตั้งค่าคำสั่ง Bot แล้ว แต่ผูก Webhook ไม่สำเร็จ (${whJson.description || whRes.status})`;
+    }
+  } else {
+    // Running on preview/local: clear unreachable webhook so local polling receives button taps immediately
+    await fetch(`https://api.telegram.org/bot${telegramConfig.botToken}/deleteWebhook`, {
+      method: 'POST',
+    }).catch(() => null);
+    startTelegramPollingLoop();
+    webhookMsg =
+      'เปิดใช้งานปุ่มกดสั่งงานใน Telegram สำเร็จ! (โหมด Live Bot: หาก Deploy ขึ้น Vercel แล้ว กดปุ่มนี้อีกครั้งบนโดเมน Vercel เพื่อผูก Webhook ถาวร 24 ชม.)';
+  }
+
+  let menuSent = false;
+  if (telegramConfig.chatId) {
+    const sent = await sendTelegramInteractiveMessage(
+      telegramConfig.chatId,
+      buildTelegramMenuHtml(currentThaiDateInfo),
+      true
+    );
+    menuSent = sent.ok;
+  }
+
+  res.json({
+    success: true,
+    mode,
+    menuSent,
+    webhookUrl: candidateWebhook || null,
+    message: menuSent ? `${webhookMsg} · ส่งแผงปุ่มควบคุมเข้า Telegram แล้ว!` : webhookMsg,
   });
 });
 
@@ -6565,6 +7209,7 @@ app.all('/api/cron/toto-reminder', async (req, res) => {
           text: textMsg,
           parse_mode: 'HTML',
           disable_web_page_preview: true,
+          reply_markup: buildTelegramInlineKeyboard(),
         }),
       });
       const tgJson: any = await tgRes.json().catch(() => ({}));
@@ -6665,6 +7310,7 @@ async function startServer() {
           await ensureRealFixturesLoadedForDate(currentThaiDateInfo, { forceRefresh: needsUpgrade });
         }
         await checkAndTriggerDaily0630Telegram('SERVER_BOOT');
+        startTelegramPollingLoop();
       } catch (err) {
         console.error('[Boot Live Sync & Telegram Catch-Up Error]', err);
       }
