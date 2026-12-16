@@ -71,7 +71,8 @@ interface BetBuilderWorkspaceProps {
     team2SlotIds: string[],
     marketId?: string,
     presetKey?: BetConstructorPresetKey,
-    saveAsActive?: boolean
+    saveAsActive?: boolean,
+    customMarketOdds?: number
   ) => Promise<BetConstructorEvaluation | null>;
   onSendToTelegram: () => Promise<boolean | void>;
   onSendNextDayToTelegram: () => Promise<boolean | void>;
@@ -201,6 +202,12 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
   const [isCalculatingConstructor, setIsCalculatingConstructor] = useState<boolean>(false);
   const [isSavingConstructor, setIsSavingConstructor] = useState<boolean>(false);
   const [copiedConstructor, setCopiedConstructor] = useState<boolean>(false);
+  const [liveMarketOddsInput, setLiveMarketOddsInput] = useState<string>(
+    () =>
+      serverConstructor?.primaryMarket?.odds
+        ? serverConstructor.primaryMarket.odds.toFixed(2)
+        : ''
+  );
 
   // --- SAME-GAME BET BUILDER STATE ---
   const catalog: BetBuilderLeg[] = tip?.betBuilderCatalog || activeMatch?.betBuilderCatalog || [];
@@ -258,7 +265,9 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
   const serverBcSig = serverConstructor
     ? `${serverConstructor.team1.map((t) => t.slotId).join(',')}|${serverConstructor.team2
         .map((t) => t.slotId)
-        .join(',')}|${serverConstructor.primaryMarket?.id || ''}`
+        .join(',')}|${serverConstructor.primaryMarket?.id || ''}|${
+        serverConstructor.customOddsOverride ?? serverConstructor.primaryMarket?.odds ?? ''
+      }`
     : '';
 
   useEffect(() => {
@@ -267,6 +276,9 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
       setTeam1SlotIds(serverConstructor.team1.map((t) => t.slotId));
       setTeam2SlotIds(serverConstructor.team2.map((t) => t.slotId));
       setConstructorPreset(serverConstructor.presetKey);
+      if (serverConstructor.primaryMarket?.odds) {
+        setLiveMarketOddsInput(serverConstructor.primaryMarket.odds.toFixed(2));
+      }
     }
   }, [tip?.tipId, serverBcSig]);
 
@@ -324,6 +336,9 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
       setWorkingConstructor(evalResult);
       setTeam1SlotIds(evalResult.team1.map((t) => t.slotId));
       setTeam2SlotIds(evalResult.team2.map((t) => t.slotId));
+      if (evalResult.primaryMarket?.odds) {
+        setLiveMarketOddsInput(evalResult.primaryMarket.odds.toFixed(2));
+      }
     }
     setIsCalculatingConstructor(false);
   };
@@ -352,6 +367,48 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
     );
     if (evalResult) {
       setWorkingConstructor(evalResult);
+      if (evalResult.primaryMarket?.odds) {
+        setLiveMarketOddsInput(evalResult.primaryMarket.odds.toFixed(2));
+      }
+    }
+    setIsCalculatingConstructor(false);
+  };
+
+  const handleApplyLiveMarketOdds = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!workingConstructor || !workingConstructor.isValid || isNeedsLiveSync) return;
+    const parsed = Number(liveMarketOddsInput);
+    if (!Number.isFinite(parsed) || parsed < 1.02 || parsed > 50) return;
+    setIsCalculatingConstructor(true);
+    const evalResult = await onCalculateBetConstructor(
+      workingConstructor.team1.map((t) => t.slotId),
+      workingConstructor.team2.map((t) => t.slotId),
+      workingConstructor.primaryMarket.id,
+      constructorPreset,
+      true,
+      parsed
+    );
+    if (evalResult) {
+      setWorkingConstructor(evalResult);
+      setLiveMarketOddsInput(evalResult.primaryMarket.odds.toFixed(2));
+    }
+    setIsCalculatingConstructor(false);
+  };
+
+  const handleResetLiveMarketOdds = async () => {
+    if (!workingConstructor || !workingConstructor.isValid || isNeedsLiveSync) return;
+    setIsCalculatingConstructor(true);
+    const evalResult = await onCalculateBetConstructor(
+      workingConstructor.team1.map((t) => t.slotId),
+      workingConstructor.team2.map((t) => t.slotId),
+      workingConstructor.primaryMarket.id,
+      constructorPreset,
+      true,
+      undefined
+    );
+    if (evalResult) {
+      setWorkingConstructor(evalResult);
+      setLiveMarketOddsInput(evalResult.primaryMarket.odds.toFixed(2));
     }
     setIsCalculatingConstructor(false);
   };
@@ -364,10 +421,14 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
       workingConstructor.team2.map((t) => t.slotId),
       workingConstructor.primaryMarket.id,
       constructorPreset,
-      true
+      true,
+      workingConstructor.customOddsOverride
     );
     if (saved) {
       setWorkingConstructor(saved);
+      if (saved.primaryMarket?.odds) {
+        setLiveMarketOddsInput(saved.primaryMarket.odds.toFixed(2));
+      }
     }
     setIsSavingConstructor(false);
   };
@@ -539,7 +600,9 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
   const currentBcSig = workingConstructor
     ? `${workingConstructor.team1.map((t) => t.slotId).join(',')}|${workingConstructor.team2
         .map((t) => t.slotId)
-        .join(',')}|${workingConstructor.primaryMarket?.id || ''}`
+        .join(',')}|${workingConstructor.primaryMarket?.id || ''}|${
+        workingConstructor.customOddsOverride ?? workingConstructor.primaryMarket?.odds ?? ''
+      }`
     : '';
   const isConstructorDirty = Boolean(workingConstructor && currentBcSig !== serverBcSig);
 
@@ -1409,9 +1472,21 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
                           </div>
                         </div>
                         <div className="text-right shrink-0">
-                          <div className="text-3xl font-black font-mono text-emerald-400 tabular-nums">
+                          <div
+                            className={`text-3xl font-black font-mono tabular-nums ${
+                              workingConstructor.primaryMarket.isLowYieldWarning ||
+                              workingConstructor.primaryMarket.odds < 1.38
+                                ? 'text-amber-300'
+                                : 'text-emerald-400'
+                            }`}
+                          >
                             @{workingConstructor.primaryMarket.odds.toFixed(2)}
                           </div>
+                          {workingConstructor.customOddsOverride && (
+                            <div className="text-[10px] font-semibold text-cyan-300">
+                              ค่าน้ำจริง 1xBet
+                            </div>
+                          )}
                         </div>
                       </div>
 
@@ -1443,6 +1518,57 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
                           </div>
                         </div>
                       </div>
+
+                      {(workingConstructor.primaryMarket.isLowYieldWarning ||
+                        workingConstructor.primaryMarket.odds < 1.38) && (
+                        <div className="p-2.5 rounded-lg bg-rose-950/35 border border-rose-500/40 text-[11px] text-rose-200 flex items-start gap-2">
+                          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                          <span>
+                            <strong className="text-rose-300">ค่าน้ำต่ำ ไม่คุ้มทุน:</strong> จ่ายเพียง{' '}
+                            <span className="font-mono font-bold">
+                              @{workingConstructor.primaryMarket.odds.toFixed(2)}
+                            </span>{' '}
+                            (ลงทุนสูงแต่กำไรน้อย) แนะนำเลือก <strong className="text-emerald-300">ทีม 1 ชนะ (W1)</strong> หรือ{' '}
+                            <strong className="text-emerald-300">ต่อ ทีม 1 (-0.5)</strong>
+                          </span>
+                        </div>
+                      )}
+
+                      <form
+                        onSubmit={handleApplyLiveMarketOdds}
+                        className="pt-2.5 border-t border-slate-800/80 flex flex-wrap items-center gap-2 text-xs"
+                      >
+                        <label className="text-[11px] text-slate-400 shrink-0">
+                          ค่าน้ำจริงบน 1xBet:
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="1.02"
+                          max="50"
+                          value={liveMarketOddsInput}
+                          onChange={(e) => setLiveMarketOddsInput(e.target.value)}
+                          placeholder="1.75"
+                          className="w-24 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-emerald-300 font-mono font-bold tabular-nums focus:outline-none focus:border-emerald-400"
+                        />
+                        <button
+                          type="submit"
+                          disabled={isCalculatingConstructor}
+                          className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 font-bold cursor-pointer disabled:opacity-50 shrink-0"
+                        >
+                          อัปเดตค่าน้ำ
+                        </button>
+                        {workingConstructor.customOddsOverride && (
+                          <button
+                            type="button"
+                            onClick={handleResetLiveMarketOdds}
+                            disabled={isCalculatingConstructor}
+                            className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white border border-slate-800 text-[11px] cursor-pointer shrink-0"
+                          >
+                            รีเซ็ต
+                          </button>
+                        )}
+                      </form>
                     </div>
 
                     {/* Interactive Virtual Duel Market Picker */}
@@ -1468,6 +1594,7 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
                       <div className="grid grid-cols-2 gap-2 max-h-52 overflow-y-auto pr-1">
                         {filteredConstructorMarkets.map((mkt) => {
                           const isActive = mkt.id === workingConstructor.primaryMarket.id;
+                          const isLowYield = Boolean(mkt.isLowYieldWarning || mkt.odds < 1.38);
                           return (
                             <button
                               key={mkt.id}
@@ -1475,19 +1602,29 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
                               className={`p-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
                                 isActive
                                   ? 'bg-emerald-500/15 border-emerald-400 text-white'
+                                  : isLowYield
+                                  ? 'bg-slate-950/60 border-slate-800/80 text-slate-400 hover:border-amber-500/50'
                                   : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
                               }`}
                             >
                               <div className="flex items-center justify-between gap-1">
                                 <span className="text-xs font-bold truncate">{mkt.labelThai}</span>
-                                <span className="font-mono font-bold text-emerald-400 text-xs tabular-nums shrink-0">
+                                <span
+                                  className={`font-mono font-bold text-xs tabular-nums shrink-0 ${
+                                    isLowYield ? 'text-amber-300' : 'text-emerald-400'
+                                  }`}
+                                >
                                   @{mkt.odds.toFixed(2)}
                                 </span>
                               </div>
                               <div className="flex items-center justify-between text-[10px] text-slate-400 mt-1 font-mono tabular-nums">
                                 <span>เข้า {mkt.probability}%</span>
-                                <span>
-                                  {mkt.edgePercent >= 0 ? `+${mkt.edgePercent}%` : `${mkt.edgePercent}%`}
+                                <span className={isLowYield ? 'text-rose-400 font-sans' : ''}>
+                                  {isLowYield
+                                    ? 'ค่าน้ำต่ำ'
+                                    : mkt.edgePercent >= 0
+                                    ? `+${mkt.edgePercent}%`
+                                    : `${mkt.edgePercent}%`}
                                 </span>
                               </div>
                             </button>

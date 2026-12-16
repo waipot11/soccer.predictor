@@ -184,16 +184,27 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
                     <div className="min-w-0">
                       <div className="text-[11px] text-slate-400 truncate">
                         {bc.primaryMarket.marketLabelThai}
+                        {bc.customOddsOverride ? ' · ค่าน้ำจริง 1xBet' : ''}
                       </div>
                       <div className="text-sm font-extrabold text-emerald-300 truncate mt-0.5">
                         {bc.primaryMarket.labelThai}
                       </div>
                       <div className="text-[11px] text-slate-300 mt-0.5 tabular-nums">
-                        xG รวม {bc.team1TotalXg.toFixed(2)} vs {bc.team2TotalXg.toFixed(2)} · โอกาสเข้า <strong className="text-emerald-300">{bc.primaryMarket.probability}%</strong>
+                        xG รวม {bc.team1TotalXg.toFixed(2)} vs {bc.team2TotalXg.toFixed(2)} · โอกาสเข้า{' '}
+                        <strong className="text-emerald-300">{bc.primaryMarket.probability}%</strong>
+                        {(bc.primaryMarket.isLowYieldWarning || bc.primaryMarket.odds < 1.38) && (
+                          <span className="ml-1.5 text-rose-400 font-semibold">· ค่าน้ำต่ำ</span>
+                        )}
                       </div>
                     </div>
                     <div className="text-right shrink-0 pl-2">
-                      <div className="text-2xl font-black font-mono text-emerald-400 tabular-nums">
+                      <div
+                        className={`text-2xl font-black font-mono tabular-nums ${
+                          bc.primaryMarket.isLowYieldWarning || bc.primaryMarket.odds < 1.38
+                            ? 'text-amber-300'
+                            : 'text-emerald-400'
+                        }`}
+                      >
                         @{bc.primaryMarket.odds.toFixed(2)}
                       </div>
                       <div className="text-[10px] text-slate-400 font-mono tabular-nums">

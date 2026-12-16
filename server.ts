@@ -463,9 +463,9 @@ const DATA_DIR = process.env.DATA_DIR || (IS_VERCEL ? '/tmp/kickai-data' : path.
 const STATE_FILE_PATH = path.join(DATA_DIR, 'kickai-state.json');
 
 // Cache for Google-Search grounded & custom-synced fixtures per Thai dateKey (persisted to disk & Redis KV)
-const CURRENT_SLATE_VERSION = 3;
+const CURRENT_SLATE_VERSION = 4;
 const groundedSlateCache: Record<string, { matches: MatchFixture[]; fetchedAt: string; slateVersion?: number }> = {};
-const savedBetConstructorCache: Record<string, { team1SlotIds: string[]; team2SlotIds: string[]; marketId?: string; presetKey?: BetConstructorPresetKey }> = {};
+const savedBetConstructorCache: Record<string, { team1SlotIds: string[]; team2SlotIds: string[]; marketId?: string; presetKey?: BetConstructorPresetKey; customMarketOdds?: number }> = {};
 let activeGroundingDateKey: string | null = null;
 
 function applyParsedPersistedState(parsed: any): void {
@@ -525,6 +525,13 @@ function applyParsedPersistedState(parsed: any): void {
           team2SlotIds: entry.team2SlotIds.map(String),
           marketId: entry.marketId ? String(entry.marketId) : undefined,
           presetKey: entry.presetKey as BetConstructorPresetKey | undefined,
+          customMarketOdds:
+            typeof entry.customMarketOdds === 'number' &&
+            Number.isFinite(entry.customMarketOdds) &&
+            entry.customMarketOdds >= 1.02 &&
+            entry.customMarketOdds <= 50
+              ? Number(entry.customMarketOdds.toFixed(2))
+              : undefined,
         };
       }
     }
@@ -1110,7 +1117,8 @@ function evaluateBetConstructor(
   team2SlotIds: string[],
   preferredMarketId?: string,
   presetKey: BetConstructorPresetKey = 'CUSTOM',
-  presetLabelThai: string = 'จัดทีม ตัวสร้างเดิมพัน เอง (ทีม 1 VS ทีม 2)'
+  presetLabelThai: string = 'จัดทีม ตัวสร้างเดิมพัน เอง (ทีม 1 VS ทีม 2)',
+  customMarketOdds?: number
 ): BetConstructorEvaluation {
   const allSlots = extractBetConstructorTeamSlots(pool);
   const slotMap = new Map(allSlots.map((s) => [s.slotId, s]));
@@ -1194,10 +1202,16 @@ function evaluateBetConstructor(
   }
 
   const clampProb = (raw: number) => parseFloat(Math.max(4.0, Math.min(98.8, raw * 100)).toFixed(1));
-  const toBookOdds = (probPct: number) => {
-    const p = Math.max(0.04, Math.min(0.955, probPct / 100));
-    // 1xBet Bet Constructor ~5.2% overround + slight realistic clamp
-    return Number(Math.max(1.04, Math.min(14.0, 0.948 / p)).toFixed(2));
+  const toBookOdds = (probPct: number, isDoubleChance: boolean = false) => {
+    const p = Math.max(0.04, Math.min(0.975, probPct / 100));
+    if (isDoubleChance) {
+      // 1xBet Bet Constructor applies heavy favorite compression + steeper vig on Double Chance (1X/X2)
+      // so high-probability Double Chance typically pays @1.03 - @1.12 rather than @1.20+
+      const compressed = 1.01 + Math.max(0, 0.855 / p - 1.0) * 0.42;
+      return Number(Math.max(1.02, Math.min(3.5, compressed)).toFixed(2));
+    }
+    // 1xBet Bet Constructor standard 1X2 / HDP / Totals (~5.2% overround)
+    return Number(Math.max(1.05, Math.min(14.0, 0.948 / p)).toFixed(2));
   };
   const hdp10EffProb = clampProb(hdp10Win + 0.5 * hdp10Push);
   const hdp10NoPushWinPct = parseFloat(((hdp10Win / Math.max(0.01, 1 - hdp10Push)) * 100).toFixed(1));
@@ -1211,9 +1225,8 @@ function evaluateBetConstructor(
     probPct: number,
     customOdds?: number
   ): BetConstructorMarketOption => {
-    const odds = customOdds ?? toBookOdds(probPct);
+    const odds = customOdds ?? toBookOdds(probPct, marketGroup === 'DOUBLE_CHANCE');
     const breakEvenRate = parseFloat((100 / odds).toFixed(1));
-    // Give realistic 1xBet value estimation (+small consensus lift when cross-league mismatch is strong)
     const consensusAdjustedProb = parseFloat(Math.min(98.9, probPct).toFixed(1));
     const edgePercent = parseFloat((consensusAdjustedProb - breakEvenRate).toFixed(1));
     return {
@@ -1226,6 +1239,7 @@ function evaluateBetConstructor(
       probability: consensusAdjustedProb,
       breakEvenRate,
       edgePercent,
+      isLowYieldWarning: odds < 1.38,
     };
   };
 
@@ -1251,15 +1265,40 @@ function evaluateBetConstructor(
   ];
 
   // Determine ideal default recommended market:
-  // Pick highest-probability option with fair odds >= 1.18 (usually W1 or ทีม 1 -1.0 / -1.5 depending on xG dominance)
-  const autoCandidates = allMarkets.filter((m) => m.probability >= 68.0 && m.odds >= 1.18);
+  // Strictly avoid low-yield Double Chance traps (< @1.45 such as @1.03 - @1.20)
+  // Pick high-value winning markets in @1.45 - @2.45 sweet spot (e.g. ทีม 1 ชนะ W1 / ต่อ ทีม 1 -0.5)
+  const autoCandidates = allMarkets.filter(
+    (m) => m.odds >= 1.45 && m.odds <= 2.45 && m.probability >= 48.0
+  );
   const autoBest =
-    autoCandidates.sort((a, b) => b.probability - a.probability)[0] ||
+    autoCandidates.sort((a, b) => {
+      const scoreA = a.probability + a.edgePercent * 1.4;
+      const scoreB = b.probability + b.edgePercent * 1.4;
+      return scoreB - scoreA;
+    })[0] ||
+    allMarkets.find((m) => m.id === 'bc-w1' && m.odds >= 1.38) ||
+    allMarkets.find((m) => m.id === 'bc-hdp-t1-05' && m.odds >= 1.38) ||
     allMarkets.find((m) => m.id === 'bc-w1') ||
     allMarkets[0];
 
   const selectedMarket =
     (preferredMarketId ? allMarkets.find((m) => m.id === preferredMarketId) : undefined) || autoBest;
+
+  const validCustomOdds =
+    typeof customMarketOdds === 'number' &&
+    Number.isFinite(customMarketOdds) &&
+    customMarketOdds >= 1.02 &&
+    customMarketOdds <= 50
+      ? Number(customMarketOdds.toFixed(2))
+      : undefined;
+
+  if (validCustomOdds) {
+    selectedMarket.odds = validCustomOdds;
+    selectedMarket.breakEvenRate = parseFloat((100 / validCustomOdds).toFixed(1));
+    selectedMarket.edgePercent = parseFloat((selectedMarket.probability - selectedMarket.breakEvenRate).toFixed(1));
+    selectedMarket.isLowYieldWarning = validCustomOdds < 1.38;
+  }
+
   selectedMarket.isRecommended = true;
 
   const t1Names = team1.map((t) => `${t.teamName} (คู่ ${t.opponentName})`).join(' + ') || 'ยังไม่ได้เลือกทีม 1';
@@ -1269,7 +1308,7 @@ function evaluateBetConstructor(
     `เปิดแอป 1xBet → เมนู "ตัวสร้างเดิมพัน" (Bet Constructor) → หมวด "ฟุตบอล"`,
     `ฝั่ง ทีม 1: กดปุ่ม "เพิ่มไปยังทีม (ฝั่ง 1)" ที่ชื่อทีม ${t1Names}`,
     `ฝั่ง ทีม 2: กดปุ่ม "เพิ่มไปยังทีม (ฝั่ง 2)" ที่ชื่อทีม ${t2Names}`,
-    `กดเลือกตลาด "${selectedMarket.labelThai}" (คาดประมาณ @${selectedMarket.odds.toFixed(2)} · โอกาสชนะ ${selectedMarket.probability}%) แล้ววางเดิมพัน`,
+    `กดเลือกตลาด "${selectedMarket.labelThai}" (${validCustomOdds ? 'ค่าน้ำจริงบน 1xBet' : 'คาดประมาณ'} @${selectedMarket.odds.toFixed(2)} · โอกาสชนะ ${selectedMarket.probability}%) แล้ววางเดิมพัน`,
   ];
 
   const xgDiff = Math.abs(team1TotalXg - team2TotalXg);
@@ -1289,6 +1328,7 @@ function evaluateBetConstructor(
     conflicts,
     isValid: conflicts.length === 0 && team1.length >= 1 && team2.length >= 1,
     howToPlace1xBetThai,
+    customOddsOverride: validCustomOdds,
   };
 }
 
@@ -1352,16 +1392,23 @@ function buildBetConstructorPresetsForPool(pool: MatchFixture[]): {
     p2.t2,
     'bc-w1',
     '2V2_SUPER98',
-    '2 vs 2 ซุปเปอร์เซฟตี้ (รวม 4 ทีม >97%+)'
+    '2 vs 2 ซุปเปอร์เซฟตี้ (รวม 4 ทีม · คัดเน้นทำกำไร)'
   );
   const eval3v3 = evaluateBetConstructor(
     pool,
     p3.t1,
     p3.t2,
-    'bc-1x',
+    'bc-w1',
     '3V3_FORTRESS',
-    '3 vs 3 กำแพงเหล็ก (ปิดประตูแพ้ >99%)'
+    '3 vs 3 กำแพงเหล็ก (รวม 6 ทีม · ทีม 1 ชนะ W1)'
   );
+
+  const prefer2v2 =
+    eval2v2.isValid &&
+    eval2v2.primaryMarket.odds >= 1.45 &&
+    (!eval1v1.isValid ||
+      eval1v1.primaryMarket.odds < 1.45 ||
+      eval2v2.primaryMarket.probability >= eval1v1.primaryMarket.probability);
 
   return {
     presets: {
@@ -1369,7 +1416,7 @@ function buildBetConstructorPresetsForPool(pool: MatchFixture[]): {
       '2V2_SUPER98': eval2v2,
       '3V3_FORTRESS': eval3v3,
     },
-    defaultEvaluation: eval1v1.isValid ? eval1v1 : eval2v2,
+    defaultEvaluation: prefer2v2 ? eval2v2 : eval1v1.isValid ? eval1v1 : eval2v2,
   };
 }
 
@@ -3594,7 +3641,18 @@ function buildCorrectScoreTip(
     buildBetConstructorPresetsForPool(activePool);
   const savedConstructor = savedBetConstructorCache[thaiInfo.dateKey];
   let betConstructor = defaultConstructor;
-  if (savedConstructor && savedConstructor.team1SlotIds.length > 0 && savedConstructor.team2SlotIds.length > 0) {
+  const isStaleLowYieldSaved = Boolean(
+    savedConstructor &&
+      !savedConstructor.customMarketOdds &&
+      (savedConstructor.marketId === 'bc-1x' || savedConstructor.marketId === 'bc-x2') &&
+      savedConstructor.presetKey !== 'CUSTOM'
+  );
+  if (
+    savedConstructor &&
+    !isStaleLowYieldSaved &&
+    savedConstructor.team1SlotIds.length > 0 &&
+    savedConstructor.team2SlotIds.length > 0
+  ) {
     const customEval = evaluateBetConstructor(
       activePool,
       savedConstructor.team1SlotIds,
@@ -3603,7 +3661,8 @@ function buildCorrectScoreTip(
       savedConstructor.presetKey || 'CUSTOM',
       savedConstructor.presetKey && savedConstructor.presetKey !== 'CUSTOM' && betConstructorPresets[savedConstructor.presetKey]
         ? betConstructorPresets[savedConstructor.presetKey].presetLabelThai
-        : 'จัดทีม ตัวสร้างเดิมพัน เอง (ทีม 1 VS ทีม 2)'
+        : 'จัดทีม ตัวสร้างเดิมพัน เอง (ทีม 1 VS ทีม 2)',
+      savedConstructor.customMarketOdds
     );
     if (customEval.isValid) {
       betConstructor = customEval;
@@ -4313,7 +4372,7 @@ function formatTelegramGoldenMatchMessage(
     );
     lines.push(`🎯 <b>เลือกแทงตลาด:</b> <u>${escapeTelegramHtml(bc.primaryMarket.labelThai)}</u>`);
     lines.push(
-      `💰 <b>ราคาประเมิน:</b> <b>@${bc.primaryMarket.odds.toFixed(2)}</b> | โอกาสเข้า <b>${
+      `💰 <b>${bc.customOddsOverride ? 'ค่าน้ำจริง 1xBet' : 'ราคาประเมิน'}:</b> <b>@${bc.primaryMarket.odds.toFixed(2)}</b> | โอกาสเข้า <b>${
         bc.primaryMarket.probability
       }%</b> (คุ้มทุน ${bc.primaryMarket.breakEvenRate}%)`
     );
@@ -5182,8 +5241,23 @@ app.post('/api/football/bet-builder/calculate', async (req, res) => {
 
 // 1.4 Calculate / Save 1xBet Bet Constructor (ตัวสร้างเดิมพัน: เลือกทีมลง ทีม 1 VS ทีม 2 จากหลายคู่)
 app.post('/api/football/bet-constructor/calculate', async (req, res) => {
-  const { team1SlotIds, team2SlotIds, marketId, presetKey, saveAsActive, dayOffset: rawDayOffset } = req.body || {};
+  const {
+    team1SlotIds,
+    team2SlotIds,
+    marketId,
+    presetKey,
+    saveAsActive,
+    dayOffset: rawDayOffset,
+    customMarketOdds: rawCustomOdds,
+  } = req.body || {};
   const dayOffset = parseDayOffset(rawDayOffset);
+  const parsedCustomOdds =
+    typeof rawCustomOdds === 'number' && Number.isFinite(rawCustomOdds) && rawCustomOdds >= 1.02 && rawCustomOdds <= 50
+      ? Number(rawCustomOdds.toFixed(2))
+      : typeof rawCustomOdds === 'string' && rawCustomOdds.trim() !== '' && Number(rawCustomOdds) >= 1.02 && Number(rawCustomOdds) <= 50
+      ? Number(Number(rawCustomOdds).toFixed(2))
+      : undefined;
+
   const slate = await resolveSlateForDayOffset(dayOffset, { skipLiveSync: false });
   const presetsObj = buildBetConstructorPresetsForPool(slate.pool).presets;
 
@@ -5196,16 +5270,18 @@ app.post('/api/football/bet-constructor/calculate', async (req, res) => {
     presetsObj[presetKey as keyof BetConstructorPresets]
   ) {
     const presetBase = presetsObj[presetKey as keyof BetConstructorPresets];
-    evaluation = marketId
-      ? evaluateBetConstructor(
-          slate.pool,
-          presetBase.team1.map((t) => t.slotId),
-          presetBase.team2.map((t) => t.slotId),
-          marketId,
-          presetKey,
-          presetBase.presetLabelThai
-        )
-      : presetBase;
+    evaluation =
+      marketId || parsedCustomOdds
+        ? evaluateBetConstructor(
+            slate.pool,
+            presetBase.team1.map((t) => t.slotId),
+            presetBase.team2.map((t) => t.slotId),
+            marketId || presetBase.primaryMarket.id,
+            presetKey,
+            presetBase.presetLabelThai,
+            parsedCustomOdds
+          )
+        : presetBase;
   } else {
     const t1Ids: string[] = Array.isArray(team1SlotIds) ? team1SlotIds.map(String) : [];
     const t2Ids: string[] = Array.isArray(team2SlotIds) ? team2SlotIds.map(String) : [];
@@ -5217,7 +5293,8 @@ app.post('/api/football/bet-constructor/calculate', async (req, res) => {
       (presetKey as BetConstructorPresetKey) || 'CUSTOM',
       presetKey && presetKey !== 'CUSTOM' && presetsObj[presetKey as keyof BetConstructorPresets]
         ? presetsObj[presetKey as keyof BetConstructorPresets].presetLabelThai
-        : 'จัดทีม ตัวสร้างเดิมพัน เอง (ทีม 1 VS ทีม 2)'
+        : 'จัดทีม ตัวสร้างเดิมพัน เอง (ทีม 1 VS ทีม 2)',
+      parsedCustomOdds
     );
   }
 
@@ -5228,6 +5305,7 @@ app.post('/api/football/bet-constructor/calculate', async (req, res) => {
       team2SlotIds: evaluation.team2.map((t) => t.slotId),
       marketId: evaluation.primaryMarket.id,
       presetKey: evaluation.presetKey,
+      customMarketOdds: evaluation.customOddsOverride,
     };
     updatedTip = buildCorrectScoreTip(slate.tip.selectedMatch, slate.thaiInfo, slate.pool, {
       source: slate.verificationSource,

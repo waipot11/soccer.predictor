@@ -363,13 +363,22 @@ export default function App() {
     team2SlotIds: string[],
     marketId?: string,
     presetKey: BetConstructorPresetKey = 'CUSTOM',
-    saveAsActive: boolean = false
+    saveAsActive: boolean = false,
+    customMarketOdds?: number
   ): Promise<BetConstructorEvaluation | null> => {
     try {
       const res = await fetch('/api/football/bet-constructor/calculate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ team1SlotIds, team2SlotIds, marketId, presetKey, saveAsActive, dayOffset: selectedDayOffset }),
+        body: JSON.stringify({
+          team1SlotIds,
+          team2SlotIds,
+          marketId,
+          presetKey,
+          saveAsActive,
+          dayOffset: selectedDayOffset,
+          customMarketOdds,
+        }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {

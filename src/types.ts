@@ -139,6 +139,7 @@ export interface BetConstructorMarketOption {
   breakEvenRate: number;
   edgePercent: number;
   isRecommended?: boolean;
+  isLowYieldWarning?: boolean;
 }
 
 export type BetConstructorPresetKey = '1V1_DUEL' | '2V2_SUPER98' | '3V3_FORTRESS' | 'CUSTOM';
@@ -157,6 +158,7 @@ export interface BetConstructorEvaluation {
   conflicts: string[];
   isValid: boolean;
   howToPlace1xBetThai: string[];
+  customOddsOverride?: number;
 }
 
 export interface BetConstructorPresets {

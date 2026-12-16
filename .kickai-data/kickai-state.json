@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-16T03:46:44.505Z",
+  "updatedAt": "2026-12-16T04:10:02.060Z",
   "telegramConfig": {
     "isEnabled": true,
     "sendTimeThai": "06:30",
@@ -8988,8 +8988,8 @@
           }
         }
       ],
-      "fetchedAt": "03:36 น.",
-      "slateVersion": 3
+      "fetchedAt": "04:09 น.",
+      "slateVersion": 4
     },
     "20261217": {
       "matches": [
@@ -31244,8 +31244,8 @@
           }
         }
       ],
-      "fetchedAt": "03:46 น.",
-      "slateVersion": 3
+      "fetchedAt": "04:10 น.",
+      "slateVersion": 4
     }
   },
   "savedBetConstructorCache": {}
