@@ -463,7 +463,8 @@ const DATA_DIR = process.env.DATA_DIR || (IS_VERCEL ? '/tmp/kickai-data' : path.
 const STATE_FILE_PATH = path.join(DATA_DIR, 'kickai-state.json');
 
 // Cache for Google-Search grounded & custom-synced fixtures per Thai dateKey (persisted to disk & Redis KV)
-const groundedSlateCache: Record<string, { matches: MatchFixture[]; fetchedAt: string }> = {};
+const CURRENT_SLATE_VERSION = 3;
+const groundedSlateCache: Record<string, { matches: MatchFixture[]; fetchedAt: string; slateVersion?: number }> = {};
 const savedBetConstructorCache: Record<string, { team1SlotIds: string[]; team2SlotIds: string[]; marketId?: string; presetKey?: BetConstructorPresetKey }> = {};
 let activeGroundingDateKey: string | null = null;
 
@@ -509,6 +510,7 @@ function applyParsedPersistedState(parsed: any): void {
           groundedSlateCache[k] = {
             matches: validMatches,
             fetchedAt: String(entry.fetchedAt || 'Synced'),
+            slateVersion: typeof entry.slateVersion === 'number' ? entry.slateVersion : 1,
           };
         }
       }
@@ -568,7 +570,7 @@ async function ensureKVHydrated(): Promise<void> {
 
 function buildStateSnapshotJson(): string {
   const latestGroundedKeys = Object.keys(groundedSlateCache).sort().slice(-5);
-  const compactGroundedCache: Record<string, { matches: MatchFixture[]; fetchedAt: string }> = {};
+  const compactGroundedCache: Record<string, { matches: MatchFixture[]; fetchedAt: string; slateVersion?: number }> = {};
   for (const k of latestGroundedKeys) {
     compactGroundedCache[k] = groundedSlateCache[k];
   }
@@ -1294,8 +1296,11 @@ function buildBetConstructorPresetsForPool(pool: MatchFixture[]): {
   presets: BetConstructorPresets;
   defaultEvaluation: BetConstructorEvaluation;
 } {
-  const slots = extractBetConstructorTeamSlots(pool);
-  // Rank strongest attackers (highest xG) and weakest underdogs (lowest xG) from distinct matches
+  const rawSlots = extractBetConstructorTeamSlots(pool);
+  // Filter out extreme <1.20 / >8.0 mismatch traps if competitive slots exist, so picks always stay realistically available on 1xBet Bet Constructor
+  const balancedSlots = rawSlots.filter((s) => s.teamWinOdds >= 1.24 && s.teamWinOdds <= 7.5);
+  const slots = balancedSlots.length >= 4 ? balancedSlots : rawSlots;
+  // Rank strongest attackers (highest xG) and underdog counterparts from distinct matches
   const sortedHigh = [...slots].sort((a, b) => b.expectedGoals - a.expectedGoals);
   const sortedLow = [...slots].sort((a, b) => a.expectedGoals - b.expectedGoals);
 
@@ -2696,6 +2701,61 @@ function roundToQuarterLine(val: number): string {
   return `${rounded}`;
 }
 
+const MAJOR_EUROPEAN_TOP_CLUBS = new Set([
+  // England (Premier League + Major EFL Cup / Championship regulars on 1xBet Constructor)
+  'arsenal', 'aston villa', 'afc bournemouth', 'bournemouth', 'brentford', 'brighton', 'brighton & hove albion',
+  'burnley', 'chelsea', 'crystal palace', 'everton', 'fulham', 'ipswich town', 'leeds united', 'leicester city',
+  'liverpool', 'manchester city', 'manchester united', 'newcastle united', 'nottingham forest', 'sheffield united',
+  'southampton', 'sunderland', 'tottenham hotspur', 'west ham united', 'wolverhampton wanderers', 'wolves',
+  'middlesbrough', 'coventry city', 'norwich city', 'west bromwich albion', 'cardiff city', 'hull city',
+  // Spain (La Liga)
+  'alavés', 'deportivo alavés', 'athletic club', 'athletic bilbao', 'atlético madrid', 'barcelona', 'celta vigo',
+  'espanyol', 'getafe', 'girona', 'las palmas', 'leganés', 'mallorca', 'osasuna', 'rayo vallecano', 'real betis',
+  'real madrid', 'real sociedad', 'real valladolid', 'sevilla', 'valencia', 'villarreal', 'elche', 'levante', 'real oviedo',
+  // Italy (Serie A)
+  'ac milan', 'atalanta', 'bologna', 'cagliari', 'como', 'empoli', 'fiorentina', 'genoa', 'hellas verona',
+  'inter', 'internazionale', 'juventus', 'lazio', 'lecce', 'monza', 'napoli', 'parma', 'roma', 'salernitana',
+  'sampdoria', 'sassuolo', 'torino', 'udinese', 'venezia', 'palermo', 'cremonese', 'pisa',
+  // Germany (Bundesliga)
+  'augsburg', 'bayer leverkusen', 'bayern munich', 'bochum', 'borussia dortmund', 'borussia mönchengladbach',
+  'eintracht frankfurt', 'freiburg', 'heidenheim', 'hoffenheim', 'holstein kiel', 'rb leipzig', 'mainz',
+  'st. pauli', 'stuttgart', 'union berlin', 'werder bremen', 'wolfsburg', 'hamburger sv', 'fc köln', 'hertha berlin', 'schalke 04',
+  // France (Ligue 1)
+  'angers', 'auxerre', 'brest', 'le havre', 'lens', 'lille', 'lyon', 'marseille', 'monaco', 'montpellier',
+  'nantes', 'nice', 'paris saint-germain', 'reims', 'rennes', 'saint-étienne', 'strasbourg', 'toulouse',
+]);
+
+function isMajorTopClubName(teamName: string): boolean {
+  const norm = teamName.trim().toLowerCase();
+  if (MAJOR_EUROPEAN_TOP_CLUBS.has(norm)) return true;
+  for (const club of MAJOR_EUROPEAN_TOP_CLUBS) {
+    if (norm.includes(club)) return true;
+  }
+  return false;
+}
+
+const PRIMARY_PRO_LEAGUES = new Set([
+  'uefa.champions',
+  'eng.1',
+  'esp.1',
+  'ita.1',
+  'ger.1',
+  'fra.1',
+  'uefa.europa',
+  'uefa.europa.conf',
+  'ned.1',
+  'por.1',
+]);
+
+const DOMESTIC_CUP_LEAGUES = new Set([
+  'eng.league_cup',
+  'eng.fa',
+  'ita.coppa_italia',
+  'esp.copa_del_rey',
+  'ger.dfb_pokal',
+  'fra.coupe_de_france',
+]);
+
 async function fetchRealFixturesFromPublicFeeds(thaiInfo: ThaiDateInfo): Promise<MatchFixture[]> {
   const { dateKey } = thaiInfo;
   const results = await Promise.allSettled(
@@ -2712,7 +2772,11 @@ async function fetchRealFixturesFromPublicFeeds(thaiInfo: ThaiDateInfo): Promise
     })
   );
 
-  const candidates: Array<{ score: number; fixture: MatchFixture }> = [];
+  const candidates: Array<{
+    tier: 'TOP_CONSTRUCTOR' | 'SECONDARY' | 'MINNOW_OR_WOMEN';
+    score: number;
+    fixture: MatchFixture;
+  }> = [];
 
   for (const r of results) {
     if (r.status !== 'fulfilled') continue;
@@ -2734,6 +2798,7 @@ async function fetchRealFixturesFromPublicFeeds(thaiInfo: ThaiDateInfo): Promise
       let homexG = 1.85;
       let awayxG = 0.95;
       let favOdds = 1.58;
+      let dogOdds = 3.6;
       let favIsHome = true;
       let dcOdds = 1.18;
 
@@ -2750,6 +2815,7 @@ async function fetchRealFixturesFromPublicFeeds(thaiInfo: ThaiDateInfo): Promise
         awayxG = parseFloat(Math.max(0.45, Math.min(3.35, clampedTotal * awayShare)).toFixed(2));
         favIsHome = pH >= pA;
         favOdds = parseFloat(Math.max(1.06, Math.min(3.10, favIsHome ? homeDec : awayDec)).toFixed(2));
+        dogOdds = parseFloat(Math.max(1.5, Math.min(30.0, favIsHome ? awayDec : homeDec)).toFixed(2));
         const dcProbRaw = favIsHome ? (pH + pD) / sum : (pA + pD) / sum;
         dcOdds = parseFloat(Math.max(1.04, Math.min(1.65, 0.95 / Math.max(0.55, dcProbRaw))).toFixed(2));
       }
@@ -2831,26 +2897,52 @@ async function fetchRealFixturesFromPublicFeeds(thaiInfo: ThaiDateInfo): Promise
       if (stateName === 'in') fixture.matchStatus = 'LIVE';
       else if (stateName === 'post') fixture.matchStatus = 'FINISHED';
 
-      // Rank suitability: prefer upcoming/live matches, higher league priority, real odds, clear Bet Builder edge (avoid extreme <1.12 traps when better games exist)
-      let rankScore = lg.priority * 10 + (oddsObj ? 25 : 0) + Math.min(25, xgGap * 14);
-      if (stateName === 'post') rankScore -= 80;
-      if (favOdds >= 1.22 && favOdds <= 2.15) rankScore += 30; // Ideal Bet Builder odds zone
-      if (Math.abs(parseFloat(hdpLine1xBet)) <= 1.75) rankScore += 12;
+      const bothTopClubs = isMajorTopClubName(homeTeam) && isMajorTopClubName(awayTeam);
+      const isExtremeMismatch = favOdds < 1.32 || dogOdds >= 6.5;
 
-      candidates.push({ score: rankScore, fixture });
+      let tier: 'TOP_CONSTRUCTOR' | 'SECONDARY' | 'MINNOW_OR_WOMEN' = 'SECONDARY';
+      if (lg.slug === 'uefa.wchampions') {
+        tier = 'MINNOW_OR_WOMEN';
+      } else if (PRIMARY_PRO_LEAGUES.has(lg.slug) && !isExtremeMismatch) {
+        tier = 'TOP_CONSTRUCTOR';
+      } else if (DOMESTIC_CUP_LEAGUES.has(lg.slug)) {
+        tier = bothTopClubs && !isExtremeMismatch ? 'TOP_CONSTRUCTOR' : 'MINNOW_OR_WOMEN';
+      } else if (isExtremeMismatch) {
+        tier = 'MINNOW_OR_WOMEN';
+      }
+
+      let rankScore = lg.priority * 10 + (oddsObj ? 25 : 0) + (bothTopClubs ? 45 : 0);
+      if (stateName === 'post') rankScore -= 80;
+      if (favOdds >= 1.35 && favOdds <= 2.35) rankScore += 25;
+      if (tier === 'MINNOW_OR_WOMEN') rankScore -= 70;
+
+      candidates.push({ tier, score: rankScore, fixture });
     }
   }
 
   candidates.sort((a, b) => b.score - a.score);
-  const mensCandidates = candidates.filter((c) => !c.fixture.id.startsWith('espn-uefa.wchampions-'));
-  const prioritized = mensCandidates.length >= 4 ? mensCandidates : candidates;
-  return prioritized.slice(0, 14).map((c) => c.fixture);
+  const topConstructor = candidates.filter((c) => c.tier === 'TOP_CONSTRUCTOR');
+  const secondary = candidates.filter((c) => c.tier === 'SECONDARY');
+  const nonMinnow = [...topConstructor, ...secondary];
+
+  // Match 1xBet Bet Constructor screen: keep top-tier competitive fixtures exclusively when >= 3 exist (avoids lower-tier cup minnows)
+  const chosen =
+    topConstructor.length >= 3
+      ? topConstructor.slice(0, 12)
+      : nonMinnow.length >= 4
+      ? nonMinnow.slice(0, 12)
+      : candidates.slice(0, 12);
+
+  // Sort chosen matches chronologically by kickoff time (just like 1xBet app card list!)
+  chosen.sort((a, b) => new Date(a.fixture.kickOffTime).getTime() - new Date(b.fixture.kickOffTime).getTime());
+  return chosen.map((c) => c.fixture);
 }
 
-function isSlateWomenHeavy(matches: MatchFixture[]): boolean {
-  if (!Array.isArray(matches) || matches.length === 0) return false;
-  const womenCount = matches.filter((m) => m.id?.startsWith('espn-uefa.wchampions-')).length;
-  return womenCount > matches.length / 2;
+function isSlateNeedsUpgrade(entry: { matches: MatchFixture[]; slateVersion?: number } | undefined): boolean {
+  if (!entry || !Array.isArray(entry.matches) || entry.matches.length === 0) return true;
+  if ((entry.slateVersion || 1) < CURRENT_SLATE_VERSION) return true;
+  const womenCount = entry.matches.filter((m) => m.id?.startsWith('espn-uefa.wchampions-')).length;
+  return womenCount > entry.matches.length / 2;
 }
 
 const inFlightLiveSyncPromises: Record<string, Promise<MatchFixture[] | null> | undefined> = {};
@@ -2860,9 +2952,9 @@ async function ensureRealFixturesLoadedForDate(
   options: { forceRefresh?: boolean } = {}
 ): Promise<MatchFixture[] | null> {
   const { dateKey } = thaiInfo;
-  const cached = groundedSlateCache[dateKey]?.matches;
-  if (!options.forceRefresh && cached && cached.length > 0 && !isSlateWomenHeavy(cached)) {
-    return cached;
+  const cacheEntry = groundedSlateCache[dateKey];
+  if (!options.forceRefresh && !isSlateNeedsUpgrade(cacheEntry)) {
+    return cacheEntry.matches;
   }
   const existingJob = inFlightLiveSyncPromises[dateKey];
   if (!options.forceRefresh && existingJob) {
@@ -2877,7 +2969,20 @@ async function ensureRealFixturesLoadedForDate(
         groundedSlateCache[dateKey] = {
           matches: espnMatches,
           fetchedAt,
+          slateVersion: CURRENT_SLATE_VERSION,
         };
+        // Clear stale savedBetConstructorCache if any referenced match was pruned from the pool
+        const validMatchIds = new Set(espnMatches.map((m) => m.id));
+        const savedBc = savedBetConstructorCache[dateKey];
+        if (savedBc) {
+          const allSavedSlotsStillValid = [...savedBc.team1SlotIds, ...savedBc.team2SlotIds].every((slotId) =>
+            validMatchIds.has(slotId.replace(/:(HOME|AWAY)$/, ''))
+          );
+          if (!allSavedSlotsStillValid) {
+            delete savedBetConstructorCache[dateKey];
+          }
+        }
+
         if (currentThaiDateInfo.dateKey === dateKey) {
           realQualifiedPool = espnMatches;
           currentVerificationSource = 'VERIFIED_CATALOG';
@@ -4742,12 +4847,11 @@ if (!IS_VERCEL) {
 // 1. Get current Super Golden Tip, Qualified Real Pool, accumulator, and Telegram diagnostics
 app.get('/api/football/today', async (_req, res) => {
   autoRolloverIfExpired();
-  // If today's date isn't loaded OR was populated with an old Women's-CL-heavy cache, refresh live official fixtures!
-  if (currentVerificationSource === 'NEEDS_LIVE_SYNC' || isSlateWomenHeavy(realQualifiedPool)) {
+  // If today's date isn't loaded OR cached slate is below CURRENT_SLATE_VERSION (e.g. had lower-tier minnow ties), refresh live official fixtures!
+  const needsUpgrade = isSlateNeedsUpgrade(groundedSlateCache[currentThaiDateInfo.dateKey]);
+  if (currentVerificationSource === 'NEEDS_LIVE_SYNC' || needsUpgrade) {
     await Promise.race([
-      ensureRealFixturesLoadedForDate(currentThaiDateInfo, { forceRefresh: isSlateWomenHeavy(realQualifiedPool) }).catch(
-        () => null
-      ),
+      ensureRealFixturesLoadedForDate(currentThaiDateInfo, { forceRefresh: needsUpgrade }).catch(() => null),
       new Promise<null>((resolve) => setTimeout(() => resolve(null), 6500)),
     ]);
   }
@@ -4796,7 +4900,7 @@ app.get('/api/football/market-comparison', (_req, res) => {
 // 1.01 Force Sync Today's Schedule & Autonomous Rollover
 app.post('/api/football/sync-today-schedule', async (_req, res) => {
   ensureDailyCycleSynchronized(true);
-  if (currentVerificationSource === 'NEEDS_LIVE_SYNC') {
+  if (currentVerificationSource === 'NEEDS_LIVE_SYNC' || isSlateNeedsUpgrade(groundedSlateCache[currentThaiDateInfo.dateKey])) {
     await ensureRealFixturesLoadedForDate(currentThaiDateInfo, { forceRefresh: true }).catch(() => null);
   }
 
@@ -4998,6 +5102,7 @@ app.post('/api/football/sync-real-schedule', async (_req, res) => {
       groundedSlateCache[thaiInfo.dateKey] = {
         matches: espnMatches,
         fetchedAt,
+        slateVersion: CURRENT_SLATE_VERSION,
       };
       realQualifiedPool = espnMatches;
       currentCorrectScoreTip = buildCorrectScoreTip(selectPrimarySuperGoldenMatch(realQualifiedPool), thaiInfo);
@@ -5991,9 +6096,10 @@ app.post('/api/football/reset-win-stats', (_req, res) => {
 // 14. 24/7 Keep-Alive, Vercel Cron & Health Check Endpoint
 app.all(['/api/health', '/api/cron', '/api/cron-check'], async (req, res) => {
   ensureDailyCycleSynchronized(false);
-  if (currentVerificationSource === 'NEEDS_LIVE_SYNC') {
+  const needsUpgrade = isSlateNeedsUpgrade(groundedSlateCache[currentThaiDateInfo.dateKey]);
+  if (currentVerificationSource === 'NEEDS_LIVE_SYNC' || needsUpgrade) {
     await Promise.race([
-      ensureRealFixturesLoadedForDate(currentThaiDateInfo).catch(() => null),
+      ensureRealFixturesLoadedForDate(currentThaiDateInfo, { forceRefresh: needsUpgrade }).catch(() => null),
       new Promise<null>((resolve) => setTimeout(() => resolve(null), 8500)),
     ]);
   }
@@ -6055,11 +6161,10 @@ app.all('/api/cron/toto-reminder', async (req, res) => {
   }
 
   ensureDailyCycleSynchronized(false);
-  if (currentVerificationSource === 'NEEDS_LIVE_SYNC' || isSlateWomenHeavy(realQualifiedPool)) {
+  const needsUpgrade = isSlateNeedsUpgrade(groundedSlateCache[currentThaiDateInfo.dateKey]);
+  if (currentVerificationSource === 'NEEDS_LIVE_SYNC' || needsUpgrade) {
     await Promise.race([
-      ensureRealFixturesLoadedForDate(currentThaiDateInfo, { forceRefresh: isSlateWomenHeavy(realQualifiedPool) }).catch(
-        () => null
-      ),
+      ensureRealFixturesLoadedForDate(currentThaiDateInfo, { forceRefresh: needsUpgrade }).catch(() => null),
       new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000)),
     ]);
   }
@@ -6248,8 +6353,9 @@ async function startServer() {
     console.log(`KickAI Server running at http://0.0.0.0:${PORT}`);
     (async () => {
       try {
-        if (currentVerificationSource === 'NEEDS_LIVE_SYNC') {
-          await ensureRealFixturesLoadedForDate(currentThaiDateInfo);
+        const needsUpgrade = isSlateNeedsUpgrade(groundedSlateCache[currentThaiDateInfo.dateKey]);
+        if (currentVerificationSource === 'NEEDS_LIVE_SYNC' || needsUpgrade) {
+          await ensureRealFixturesLoadedForDate(currentThaiDateInfo, { forceRefresh: needsUpgrade });
         }
         await checkAndTriggerDaily0630Telegram('SERVER_BOOT');
       } catch (err) {
