@@ -270,6 +270,72 @@ export default function App() {
     }
   };
 
+  // Download active round Bet Constructor slip & real fixture list as .txt
+  const handleDownloadRoundSlip = () => {
+    const tip = correctScoreTip || accumulator?.correctScoreTip;
+    const bc = tip?.betConstructor;
+    const realList = qualifiedPool.filter((m) => !m.id.startsWith('needs-live-sync-'));
+    const dateKey = activeThaiDateInfo?.dateKey || new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const dateLabel = activeThaiDateInfo?.fullThaiDateString || tip?.date || accumulator?.date || dateKey;
+
+    const lines: string[] = [
+      `============================================================`,
+      `KickAI · 1xBet ตัวสร้างเดิมพัน (Bet Constructor)`,
+      `รอบ: ${selectedDayOffset === 1 ? 'รอบถัดไป (+1 วัน)' : 'รอบวันนี้'} · ${dateLabel}`,
+      `============================================================`,
+      ``,
+    ];
+
+    if (bc && bc.isValid) {
+      lines.push(`สูตรจัดทีม: ${bc.presetLabelThai}`);
+      lines.push(`ฝั่ง ทีม 1 (ฝั่งต่อ · รวม ${bc.team1TotalXg.toFixed(2)} xG):`);
+      bc.team1.forEach((t, i) => {
+        lines.push(`  ${i + 1}. ${t.teamName} (คู่ vs ${t.opponentName} · xG ${t.expectedGoals.toFixed(2)})`);
+      });
+      lines.push(`ฝั่ง ทีม 2 (ฝั่งรอง · รวม ${bc.team2TotalXg.toFixed(2)} xG):`);
+      bc.team2.forEach((t, i) => {
+        lines.push(`  ${i + 1}. ${t.teamName} (คู่ vs ${t.opponentName} · xG ${t.expectedGoals.toFixed(2)})`);
+      });
+      lines.push(``);
+      lines.push(`ตลาดแนะนำ: ${bc.primaryMarket.labelThai}`);
+      lines.push(
+        `ค่าน้ำ: @${bc.primaryMarket.odds.toFixed(2)} | โอกาสเข้า: ${bc.primaryMarket.probability}% | คาดสกอร์: ${bc.expectedVirtualScore}`
+      );
+      lines.push(`ฉันทามติ 100 สถาบัน: ${bc.consensusRate}%`);
+      lines.push(``);
+      lines.push(`วิธีวางเดิมพันบนแอป 1xBet:`);
+      bc.howToPlace1xBetThai.forEach((step, idx) => lines.push(`  ${idx + 1}. ${step}`));
+    } else {
+      lines.push(`ยังไม่พบโพยตัวสร้างเดิมพันที่สมบูรณ์ในรอบนี้`);
+    }
+
+    lines.push(``);
+    lines.push(`------------------------------------------------------------`);
+    lines.push(`ตารางแข่งขันจริงที่ยืนยันในรอบนี้ (${realList.length} คู่):`);
+    realList.forEach((m, idx) => {
+      const kick = new Date(m.kickOffTime).toLocaleTimeString('th-TH', {
+        hour: '2-digit',
+        minute: '2-digit',
+        timeZone: 'Asia/Bangkok',
+      });
+      lines.push(
+        `  ${idx + 1}. [${m.league}] ${m.homeTeam} vs ${m.awayTeam} (${kick} น.) | xG ${m.homexG.toFixed(2)} vs ${m.awayxG.toFixed(2)}`
+      );
+    });
+    lines.push(`============================================================`);
+
+    const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `kickai-1xbet-${selectedDayOffset === 1 ? 'nextday-' : ''}${dateKey}.txt`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    showToast(`ดาวน์โหลดโพย ${selectedDayOffset === 1 ? 'รอบถัดไป (+1 วัน)' : 'รอบวันนี้'} (${dateKey}) สำเร็จ!`);
+  };
+
   // Randomly pick a match with factor convergence >98% & 1xBet Bet Builder synergy
   const handleRandomBestPick = async () => {
     try {
@@ -780,6 +846,10 @@ export default function App() {
         }}
         onRandomPick={handleRandomBestPick}
         isRandomPicking={isRandomPicking}
+        dayOffset={selectedDayOffset}
+        isSwitchingDay={isSwitchingDay}
+        onSwitchDay={handleSwitchDay}
+        onDownloadSlip={handleDownloadRoundSlip}
       />
 
       {/* Tab Content Areas */}
@@ -809,6 +879,7 @@ export default function App() {
             isSwitchingDay={isSwitchingDay}
             activeDateLabel={activeThaiDateInfo?.fullThaiDateString}
             onSwitchDay={handleSwitchDay}
+            onDownloadSlip={handleDownloadRoundSlip}
             onNavigateToFacebook={() => {
               setActiveTab('facebook');
               window.scrollTo({ top: 0, behavior: 'smooth' });

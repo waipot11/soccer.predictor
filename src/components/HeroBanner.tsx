@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowDown, Clock, ShieldCheck, Dices, Layers, CheckCircle2, Tv } from 'lucide-react';
+import { ArrowDown, Clock, ShieldCheck, Dices, Layers, CheckCircle2, Tv, CalendarDays, Download, RefreshCw } from 'lucide-react';
 import { AccumulatorTicket, CorrectScoreTip } from '../types';
 
 interface HeroBannerProps {
@@ -10,6 +10,10 @@ interface HeroBannerProps {
   onOpenLive?: () => void;
   onRandomPick?: () => void;
   isRandomPicking?: boolean;
+  dayOffset?: 0 | 1;
+  isSwitchingDay?: boolean;
+  onSwitchDay?: (dayOffset: 0 | 1) => Promise<void> | void;
+  onDownloadSlip?: () => void;
 }
 
 export const HeroBanner: React.FC<HeroBannerProps> = ({
@@ -20,6 +24,10 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   onOpenLive,
   onRandomPick,
   isRandomPicking = false,
+  dayOffset = 0,
+  isSwitchingDay = false,
+  onSwitchDay,
+  onDownloadSlip,
 }) => {
   const tip = correctScoreTip || accumulator.correctScoreTip;
   const match = tip?.selectedMatch;
@@ -76,6 +84,41 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
                 <ArrowDown className="w-4 h-4" />
               </button>
 
+              {onSwitchDay && (
+                <button
+                  onClick={() => onSwitchDay(dayOffset === 0 ? 1 : 0)}
+                  disabled={isSwitchingDay}
+                  className={`inline-flex items-center gap-2 px-4 py-2.5 text-sm font-bold rounded-lg transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                    dayOffset === 1
+                      ? 'bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/40'
+                      : 'bg-amber-400 hover:bg-amber-300 text-slate-950'
+                  }`}
+                >
+                  {isSwitchingDay ? (
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <CalendarDays className="w-4 h-4" />
+                  )}
+                  <span>
+                    {isSwitchingDay
+                      ? 'กำลังโหลดรอบ...'
+                      : dayOffset === 1
+                      ? 'กลับมาดูรอบวันนี้'
+                      : 'โหลดข้อมูลรอบต่อไป (+1 วัน)'}
+                  </span>
+                </button>
+              )}
+
+              {onDownloadSlip && (
+                <button
+                  onClick={onDownloadSlip}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-cyan-300 bg-slate-900 hover:bg-slate-800 border border-cyan-500/40 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>ดาวน์โหลดโพย (.txt)</span>
+                </button>
+              )}
+
               {onRandomPick && (
                 <button
                   onClick={onRandomPick}
@@ -110,17 +153,19 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
           {/* Right Card: Active 1xBet Bet Constructor Showcase */}
           <div className="lg:col-span-5">
             <div className={`rounded-2xl border bg-slate-900/95 p-5 sm:p-6 shadow-2xl space-y-4 ${
-              isNeedsLiveSync ? 'border-amber-500/50' : 'border-slate-800'
+              isNeedsLiveSync ? 'border-amber-500/50' : dayOffset === 1 ? 'border-amber-500/40' : 'border-slate-800'
             }`}>
               <div className="flex items-center justify-between pb-3 border-b border-slate-800">
                 <div className="flex items-center gap-2.5">
                   <div className={`w-9 h-9 rounded-lg flex items-center justify-center text-slate-950 font-bold ${
-                    isNeedsLiveSync ? 'bg-amber-400' : 'bg-emerald-400'
+                    isNeedsLiveSync || dayOffset === 1 ? 'bg-amber-400' : 'bg-emerald-400'
                   }`}>
                     <Layers className="w-5 h-5" />
                   </div>
                   <div>
-                    <h2 className="text-sm font-bold text-white">โพยเอก ตัวสร้างเดิมพัน วันนี้</h2>
+                    <h2 className="text-sm font-bold text-white">
+                      {dayOffset === 1 ? 'โพยเอก ตัวสร้างเดิมพัน รอบถัดไป (+1 วัน)' : 'โพยเอก ตัวสร้างเดิมพัน วันนี้'}
+                    </h2>
                     <p className="text-[11px] text-slate-400">
                       {bc && bc.isValid ? bc.presetLabelThai : '1xBet Bet Constructor · ทีม 1 vs ทีม 2'}
                     </p>

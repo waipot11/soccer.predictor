@@ -21,6 +21,7 @@ import {
   RotateCcw,
   Send,
   CalendarDays,
+  Download,
 } from 'lucide-react';
 import {
   AccumulatorTicket,
@@ -81,6 +82,7 @@ interface BetBuilderWorkspaceProps {
   isSwitchingDay: boolean;
   activeDateLabel?: string;
   onSwitchDay: (dayOffset: 0 | 1) => Promise<void> | void;
+  onDownloadSlip?: () => void;
   onNavigateToFacebook: () => void;
   onNavigateToLive: () => void;
   onNavigateToPerformance: () => void;
@@ -166,6 +168,7 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
   isSwitchingDay,
   activeDateLabel,
   onSwitchDay,
+  onDownloadSlip,
   onNavigateToFacebook,
   onNavigateToLive,
   onNavigateToPerformance,
@@ -659,7 +662,7 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
                 }`}
               >
                 <CalendarDays className="w-3.5 h-3.5" />
-                <span>{isSwitchingDay && dayOffset !== 1 ? 'กำลังโหลด...' : 'วันถัดไป (+1 วัน)'}</span>
+                <span>{isSwitchingDay && dayOffset !== 1 ? 'กำลังโหลด...' : 'โหลดรอบต่อไป (+1 วัน)'}</span>
               </button>
             </div>
 
@@ -1722,14 +1725,24 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
                   </button>
 
                   {dayOffset === 0 ? (
-                    <button
-                      onClick={onSendNextDayToTelegram}
-                      disabled={isSendingTelegram || isSwitchingDay}
-                      className="w-full py-2 px-4 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 text-amber-300 border border-amber-400/40 font-bold text-xs transition-colors cursor-pointer flex items-center justify-center gap-2 disabled:opacity-45"
-                    >
-                      <CalendarDays className="w-4 h-4" />
-                      <span>ส่งข้อมูลวันถัดไป (+1 วัน) เข้า Telegram</span>
-                    </button>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        onClick={() => onSwitchDay(1)}
+                        disabled={isSwitchingDay}
+                        className="py-2 px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs transition-colors cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-45"
+                      >
+                        <CalendarDays className="w-4 h-4" />
+                        <span>{isSwitchingDay ? 'กำลังโหลด...' : 'โหลดรอบต่อไป (+1 วัน)'}</span>
+                      </button>
+                      <button
+                        onClick={onSendNextDayToTelegram}
+                        disabled={isSendingTelegram || isSwitchingDay}
+                        className="py-2 px-3 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 text-amber-300 border border-amber-400/40 font-bold text-xs transition-colors cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-45"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>ส่งรอบต่อไปเข้า Telegram</span>
+                      </button>
+                    </div>
                   ) : (
                     <button
                       onClick={() => onSwitchDay(0)}
@@ -1741,22 +1754,32 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
                     </button>
                   )}
 
-                  <button
-                    onClick={handleCopyConstructorSlip}
-                    disabled={!workingConstructor?.isValid}
-                    className="w-full py-2 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold text-xs transition-colors cursor-pointer flex items-center justify-center gap-2 disabled:opacity-45"
-                  >
-                    {copiedConstructor ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                    ) : (
-                      <Copy className="w-4 h-4" />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      onClick={handleCopyConstructorSlip}
+                      disabled={!workingConstructor?.isValid}
+                      className="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold text-xs transition-colors cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-45"
+                    >
+                      {copiedConstructor ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                      ) : (
+                        <Copy className="w-4 h-4" />
+                      )}
+                      <span>
+                        {copiedConstructor ? 'คัดลอกโพยแล้ว!' : 'คัดลอกโพย 1xBet'}
+                      </span>
+                    </button>
+
+                    {onDownloadSlip && (
+                      <button
+                        onClick={onDownloadSlip}
+                        className="py-2 px-3 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/40 font-bold text-xs transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+                      >
+                        <Download className="w-4 h-4" />
+                        <span>ดาวน์โหลดโพย (.txt)</span>
+                      </button>
                     )}
-                    <span>
-                      {copiedConstructor
-                        ? 'คัดลอกโพย ตัวสร้างเดิมพัน เรียบร้อย!'
-                        : 'คัดลอกโพย ตัวสร้างเดิมพัน 1xBet'}
-                    </span>
-                  </button>
+                  </div>
 
                   <div className="grid grid-cols-3 gap-2 pt-1 text-[11px]">
                     <button
