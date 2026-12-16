@@ -20,6 +20,7 @@ import {
   Swords,
   RotateCcw,
   Send,
+  CalendarDays,
 } from 'lucide-react';
 import {
   AccumulatorTicket,
@@ -73,7 +74,12 @@ interface BetBuilderWorkspaceProps {
     saveAsActive?: boolean
   ) => Promise<BetConstructorEvaluation | null>;
   onSendToTelegram: () => Promise<boolean | void>;
+  onSendNextDayToTelegram: () => Promise<boolean | void>;
   isSendingTelegram: boolean;
+  dayOffset: 0 | 1;
+  isSwitchingDay: boolean;
+  activeDateLabel?: string;
+  onSwitchDay: (dayOffset: 0 | 1) => Promise<void> | void;
   onNavigateToFacebook: () => void;
   onNavigateToLive: () => void;
   onNavigateToPerformance: () => void;
@@ -153,7 +159,12 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
   onCalculateBetBuilder,
   onCalculateBetConstructor,
   onSendToTelegram,
+  onSendNextDayToTelegram,
   isSendingTelegram,
+  dayOffset,
+  isSwitchingDay,
+  activeDateLabel,
+  onSwitchDay,
   onNavigateToFacebook,
   onNavigateToLive,
   onNavigateToPerformance,
@@ -538,17 +549,19 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
       <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 sm:p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1">
-            <div className="flex items-center gap-2 text-xs text-slate-400">
+            <div className="flex items-center gap-2 text-xs text-slate-400 flex-wrap">
               <span className="text-emerald-400 font-semibold">
                 {workspaceMode === 'CONSTRUCTOR'
                   ? '1xBet ตัวสร้างเดิมพัน (Bet Constructor)'
                   : '1xBet Bet Builder (สเต็ปในคู่เดียว)'}
               </span>
               <span aria-hidden="true">·</span>
-              <span>{tip?.date || accumulator.date}</span>
+              <span className={dayOffset === 1 ? 'text-amber-300 font-semibold' : ''}>
+                {activeDateLabel || tip?.date || accumulator.date}
+              </span>
               <span aria-hidden="true">·</span>
               <span className="font-mono text-slate-300 tabular-nums">
-                คู่แข่งจริงวันนี้ {realMatches.length} คู่
+                {dayOffset === 1 ? 'คู่วันถัดไป' : 'คู่แข่งจริงวันนี้'} {realMatches.length} คู่
               </span>
             </div>
             <h2 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight">
@@ -559,6 +572,34 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Day Switcher: Today vs Next Day (+1) */}
+            <div className="inline-flex rounded-lg bg-slate-950 p-1 border border-slate-800">
+              <button
+                onClick={() => onSwitchDay(0)}
+                disabled={isSwitchingDay}
+                className={`px-3 py-1.5 rounded-md text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-60 ${
+                  dayOffset === 0
+                    ? 'bg-slate-800 text-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <CalendarDays className="w-3.5 h-3.5 text-emerald-400" />
+                <span>คู่วันนี้</span>
+              </button>
+              <button
+                onClick={() => onSwitchDay(1)}
+                disabled={isSwitchingDay}
+                className={`px-3 py-1.5 rounded-md text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-60 ${
+                  dayOffset === 1
+                    ? 'bg-amber-400 text-slate-950'
+                    : 'text-amber-300 hover:bg-slate-900'
+                }`}
+              >
+                <CalendarDays className="w-3.5 h-3.5" />
+                <span>{isSwitchingDay && dayOffset !== 1 ? 'กำลังโหลด...' : 'วันถัดไป (+1 วัน)'}</span>
+              </button>
+            </div>
+
             {/* Mode Switcher */}
             <div className="inline-flex rounded-lg bg-slate-950 p-1 border border-slate-800">
               <button
@@ -1534,8 +1575,34 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
                     className="w-full py-2.5 px-4 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-xs transition-colors cursor-pointer flex items-center justify-center gap-2 disabled:opacity-45"
                   >
                     <Send className={`w-4 h-4 ${isSendingTelegram ? 'opacity-70' : ''}`} />
-                    <span>{isSendingTelegram ? 'กำลังส่งโพยเข้า Telegram...' : 'ส่งโพยเข้า Telegram'}</span>
+                    <span>
+                      {isSendingTelegram
+                        ? 'กำลังส่งโพยเข้า Telegram...'
+                        : dayOffset === 1
+                        ? 'ส่งโพยวันถัดไปเข้า Telegram'
+                        : 'ส่งโพยวันนี้เข้า Telegram'}
+                    </span>
                   </button>
+
+                  {dayOffset === 0 ? (
+                    <button
+                      onClick={onSendNextDayToTelegram}
+                      disabled={isSendingTelegram || isSwitchingDay}
+                      className="w-full py-2 px-4 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 text-amber-300 border border-amber-400/40 font-bold text-xs transition-colors cursor-pointer flex items-center justify-center gap-2 disabled:opacity-45"
+                    >
+                      <CalendarDays className="w-4 h-4" />
+                      <span>ส่งข้อมูลวันถัดไป (+1 วัน) เข้า Telegram</span>
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => onSwitchDay(0)}
+                      disabled={isSwitchingDay}
+                      className="w-full py-2 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 font-bold text-xs transition-colors cursor-pointer flex items-center justify-center gap-2 disabled:opacity-45"
+                    >
+                      <CalendarDays className="w-4 h-4" />
+                      <span>กลับไปดูคู่วันนี้</span>
+                    </button>
+                  )}
 
                   <button
                     onClick={handleCopyConstructorSlip}
@@ -1779,8 +1846,25 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
                     className="w-full py-2.5 px-4 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-xs transition-colors cursor-pointer flex items-center justify-center gap-2 disabled:opacity-45"
                   >
                     <Send className={`w-4 h-4 ${isSendingTelegram ? 'opacity-70' : ''}`} />
-                    <span>{isSendingTelegram ? 'กำลังส่งโพยเข้า Telegram...' : 'ส่งโพยเข้า Telegram'}</span>
+                    <span>
+                      {isSendingTelegram
+                        ? 'กำลังส่งโพยเข้า Telegram...'
+                        : dayOffset === 1
+                        ? 'ส่งโพยวันถัดไปเข้า Telegram'
+                        : 'ส่งโพยวันนี้เข้า Telegram'}
+                    </span>
                   </button>
+
+                  {dayOffset === 0 && (
+                    <button
+                      onClick={onSendNextDayToTelegram}
+                      disabled={isSendingTelegram || isSwitchingDay}
+                      className="w-full py-2 px-4 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 text-amber-300 border border-amber-400/40 font-bold text-xs transition-colors cursor-pointer flex items-center justify-center gap-2 disabled:opacity-45"
+                    >
+                      <CalendarDays className="w-4 h-4" />
+                      <span>ส่งข้อมูลวันถัดไป (+1 วัน) เข้า Telegram</span>
+                    </button>
+                  )}
 
                   <button
                     onClick={handleCopySlip}

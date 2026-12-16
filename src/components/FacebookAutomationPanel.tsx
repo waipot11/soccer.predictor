@@ -34,7 +34,8 @@ import {
   Database,
   HardDrive,
   AlertTriangle,
-  Stethoscope
+  Stethoscope,
+  CalendarDays
 } from 'lucide-react';
 import {
   AccumulatorTicket,
@@ -56,6 +57,9 @@ interface FacebookAutomationPanelProps {
   onResetStatus: () => void;
   onAdjustKickoff: (hours: number) => void;
   isPosting: boolean;
+  dayOffset?: 0 | 1;
+  onSwitchDay?: (dayOffset: 0 | 1) => Promise<void> | void;
+  isSwitchingDay?: boolean;
 }
 
 export const FacebookAutomationPanel: React.FC<FacebookAutomationPanelProps> = ({
@@ -68,6 +72,9 @@ export const FacebookAutomationPanel: React.FC<FacebookAutomationPanelProps> = (
   onResetStatus,
   onAdjustKickoff,
   isPosting,
+  dayOffset = 0,
+  onSwitchDay,
+  isSwitchingDay = false,
 }) => {
   const [leadHours, setLeadHours] = useState<number>(config.autoPostLeadHours || 6);
   const [pageId, setPageId] = useState<string>(config.pageId || '');
@@ -127,9 +134,9 @@ export const FacebookAutomationPanel: React.FC<FacebookAutomationPanelProps> = (
 
   const pingUrl = typeof window !== 'undefined' ? `${window.location.origin}/api/cron` : '/api/cron';
 
-  const fetchTelegramConfig = async () => {
+  const fetchTelegramConfig = async (targetOffset: 0 | 1 = dayOffset) => {
     try {
-      const res = await fetch('/api/telegram/config');
+      const res = await fetch(`/api/telegram/config?dayOffset=${targetOffset}`);
       const data = await res.json();
       if (data.success && data.config) {
         setTelegramConfig(data.config);
@@ -162,9 +169,9 @@ export const FacebookAutomationPanel: React.FC<FacebookAutomationPanelProps> = (
   };
 
   useEffect(() => {
-    fetchTelegramConfig();
+    fetchTelegramConfig(dayOffset);
     fetchRenderStatus();
-  }, [correctScoreTip?.tipId]);
+  }, [correctScoreTip?.tipId, dayOffset]);
 
   const showTelegramAlert = (text: string, type: 'success' | 'error' = 'success') => {
     setTelegramBannerMsg({ text, type });
@@ -251,10 +258,15 @@ export const FacebookAutomationPanel: React.FC<FacebookAutomationPanelProps> = (
     }
   };
 
-  const handleSendTelegramNow = async () => {
+  const handleSendTelegramNow = async (overrideDayOffset?: 0 | 1) => {
+    const targetOffset = overrideDayOffset ?? dayOffset;
     try {
       setIsSendingTelegram(true);
-      const res = await fetch('/api/telegram/send-now', { method: 'POST' });
+      const res = await fetch('/api/telegram/send-now', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dayOffset: targetOffset }),
+      });
       const data = await res.json();
       if (data.logs) setTelegramLogs(data.logs);
       if (data.config) setTelegramConfig(data.config);
@@ -478,6 +490,28 @@ ${config.hashtags.join(' ')}`;
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onSwitchDay && (
+              <div className="inline-flex rounded-lg bg-slate-950 p-1 border border-slate-800">
+                <button
+                  onClick={() => onSwitchDay(0)}
+                  disabled={isSwitchingDay}
+                  className={`px-2.5 py-1.5 rounded text-xs font-bold cursor-pointer ${
+                    dayOffset === 0 ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  วันนี้
+                </button>
+                <button
+                  onClick={() => onSwitchDay(1)}
+                  disabled={isSwitchingDay}
+                  className={`px-2.5 py-1.5 rounded text-xs font-bold cursor-pointer ${
+                    dayOffset === 1 ? 'bg-amber-400 text-slate-950' : 'text-amber-300 hover:bg-slate-900'
+                  }`}
+                >
+                  วันถัดไป (+1 วัน)
+                </button>
+              </div>
+            )}
             <button
               onClick={handleDiagnoseTelegram}
               disabled={isDiagnosingTelegram}
@@ -495,12 +529,20 @@ ${config.hashtags.join(' ')}`;
               <span>{isSimulating0630 ? 'กำลังทดสอบรอบ...' : '⏰ ทดสอบรอบแจ้งเตือน'}</span>
             </button>
             <button
-              onClick={handleSendTelegramNow}
+              onClick={() => handleSendTelegramNow(0)}
               disabled={isSendingTelegram}
               className="text-xs px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold transition-all shadow-md shadow-sky-500/20 cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
             >
               <Send className={`w-3.5 h-3.5 ${isSendingTelegram ? 'animate-spin' : ''}`} />
-              <span>{isSendingTelegram ? 'กำลังส่งเข้า Telegram...' : '✈️ ส่งโพยเข้า Telegram ทันที'}</span>
+              <span>{isSendingTelegram ? 'กำลังส่ง...' : '✈️ ส่งคู่วันนี้เข้า Telegram'}</span>
+            </button>
+            <button
+              onClick={() => handleSendTelegramNow(1)}
+              disabled={isSendingTelegram}
+              className="text-xs px-4 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold transition-all shadow-md shadow-amber-400/20 cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+            >
+              <CalendarDays className="w-3.5 h-3.5" />
+              <span>ส่งข้อมูลวันถัดไปเข้า Telegram</span>
             </button>
           </div>
         </div>

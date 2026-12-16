@@ -47,6 +47,13 @@ export default function App() {
     }
   });
   const [isSendingTelegramBanner, setIsSendingTelegramBanner] = useState<boolean>(false);
+  const [selectedDayOffset, setSelectedDayOffset] = useState<0 | 1>(0);
+  const [isSwitchingDay, setIsSwitchingDay] = useState<boolean>(false);
+  const [activeThaiDateInfo, setActiveThaiDateInfo] = useState<{
+    dateKey: string;
+    fullThaiDateString: string;
+    shortThaiDateString: string;
+  } | null>(null);
 
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -112,10 +119,15 @@ export default function App() {
     }
   };
 
-  const handleQuickSendTelegramFromBanner = async (): Promise<boolean> => {
+  const handleQuickSendTelegramFromBanner = async (overrideDayOffset?: 0 | 1): Promise<boolean> => {
+    const targetDayOffset = overrideDayOffset ?? selectedDayOffset;
     try {
       setIsSendingTelegramBanner(true);
-      const res = await fetch('/api/telegram/send-now', { method: 'POST' });
+      const res = await fetch('/api/telegram/send-now', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dayOffset: targetDayOffset }),
+      });
       const data = await res.json();
       if (data.diagnostics) setTelegramDiagnostics(data.diagnostics);
       showToast(data.message || (data.success ? 'ส่งโพยเข้า Telegram สำเร็จ!' : 'ส่งไม่สำเร็จ'), data.success ? 'success' : 'error');
@@ -129,14 +141,14 @@ export default function App() {
   };
 
   // Initial fetch from backend (bounded with 12s timeout & clear error state)
-  const loadInitialData = async () => {
+  const loadInitialData = async (dayOffsetOverride: 0 | 1 = selectedDayOffset) => {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 12000);
     try {
       setIsLoading(true);
       setLoadError(null);
       const [todayRes, fbRes] = await Promise.all([
-        fetch('/api/football/today', { signal: controller.signal }),
+        fetch(`/api/football/today?dayOffset=${dayOffsetOverride}`, { signal: controller.signal }),
         fetch('/api/facebook/config', { signal: controller.signal }),
       ]);
 
@@ -155,6 +167,7 @@ export default function App() {
         throw new Error('ข้อมูล API ไม่สมบูรณ์ (ไม่พบ accumulator หรือ config จากเซิร์ฟเวอร์)');
       }
 
+      if (todayData.thaiDateInfo) setActiveThaiDateInfo(todayData.thaiDateInfo);
       if (todayData.tip) setCorrectScoreTip(todayData.tip);
       if (todayData.pool) setQualifiedPool(todayData.pool);
       if (todayData.accumulator) setAccumulator(todayData.accumulator);
@@ -183,12 +196,13 @@ export default function App() {
     loadInitialData();
   }, []);
 
-  // Poll for background scheduler updates every 15 seconds
+  // Poll for background scheduler updates every 15 seconds (respecting active dayOffset)
   useEffect(() => {
     const timer = setInterval(async () => {
       try {
-        const res = await fetch('/api/football/today');
+        const res = await fetch(`/api/football/today?dayOffset=${selectedDayOffset}`);
         const data = await res.json();
+        if (data.thaiDateInfo) setActiveThaiDateInfo(data.thaiDateInfo);
         if (data.tip) {
           setCorrectScoreTip((prev) => {
             if (prev && !prev.isAutoPosted && data.tip.isAutoPosted) {
@@ -222,7 +236,39 @@ export default function App() {
     }, 15000);
 
     return () => clearInterval(timer);
-  }, [browserNotifyEnabled]);
+  }, [browserNotifyEnabled, selectedDayOffset]);
+
+  // Switch between Today (0) and Next Day (+1)
+  const handleSwitchDay = async (targetOffset: 0 | 1) => {
+    try {
+      setIsSwitchingDay(true);
+      const res = await fetch(`/api/football/today?dayOffset=${targetOffset}`);
+      const data = await res.json();
+      if (!res.ok || !data?.tip) {
+        showToast('ไม่สามารถโหลดตารางแข่งขันของวันที่เลือกได้', 'error');
+        return;
+      }
+      setSelectedDayOffset(targetOffset);
+      if (data.thaiDateInfo) setActiveThaiDateInfo(data.thaiDateInfo);
+      if (data.tip) setCorrectScoreTip(data.tip);
+      if (data.pool) setQualifiedPool(data.pool);
+      if (data.accumulator) setAccumulator(data.accumulator);
+      const label = data.thaiDateInfo?.fullThaiDateString || (targetOffset === 1 ? 'วันถัดไป' : 'วันนี้');
+      const validCount = Array.isArray(data.pool)
+        ? data.pool.filter((m: MatchFixture) => !m.id.startsWith('needs-live-sync-')).length
+        : 0;
+      showToast(
+        targetOffset === 1
+          ? `สลับเป็นตารางวันถัดไป (${label}) — พบ ${validCount} คู่จริง`
+          : `กลับมาแสดงตารางวันนี้ (${label}) — พบ ${validCount} คู่จริง`
+      );
+    } catch (err) {
+      console.error('Switch day error:', err);
+      showToast('เกิดข้อผิดพลาดในการสลับวัน', 'error');
+    } finally {
+      setIsSwitchingDay(false);
+    }
+  };
 
   // Randomly pick a match with factor convergence >98% & 1xBet Bet Builder synergy
   const handleRandomBestPick = async () => {
@@ -234,6 +280,7 @@ export default function App() {
         body: JSON.stringify({
           excludeId: correctScoreTip?.selectedMatch?.id,
           oneXBetCriteria: oneXBetRandomCriteria,
+          dayOffset: selectedDayOffset,
         }),
       });
       const data = await res.json();
@@ -260,7 +307,7 @@ export default function App() {
       const res = await fetch('/api/football/select-match', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ matchId }),
+        body: JSON.stringify({ matchId, dayOffset: selectedDayOffset }),
       });
       const data = await res.json();
       if (data.success && data.tip) {
@@ -287,7 +334,7 @@ export default function App() {
       const res = await fetch('/api/football/bet-builder/calculate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ matchId, legIds, presetKey, saveAsActive }),
+        body: JSON.stringify({ matchId, legIds, presetKey, saveAsActive, dayOffset: selectedDayOffset }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -322,7 +369,7 @@ export default function App() {
       const res = await fetch('/api/football/bet-constructor/calculate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ team1SlotIds, team2SlotIds, marketId, presetKey, saveAsActive }),
+        body: JSON.stringify({ team1SlotIds, team2SlotIds, marketId, presetKey, saveAsActive, dayOffset: selectedDayOffset }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -344,12 +391,14 @@ export default function App() {
     }
   };
 
-  // Sync real-world match schedules with Gemini Search Grounding (propagates errors honestly)
+  // Sync real-world match schedules with ESPN / Gemini (respects selectedDayOffset)
   const handleSyncRealSchedule = async () => {
     try {
       setIsSyncingReal(true);
       const res = await fetch('/api/football/sync-real-schedule', {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dayOffset: selectedDayOffset }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -383,7 +432,7 @@ export default function App() {
       const res = await fetch('/api/football/add-custom-match', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(customMatch),
+        body: JSON.stringify({ ...customMatch, dayOffset: selectedDayOffset }),
       });
       const data = await res.json();
       if (data.success && data.accumulator) {
@@ -408,7 +457,7 @@ export default function App() {
       const res = await fetch('/api/football/update-hdp-odds', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ matchId, hdpLine1xBet, hdpOdds1xBet }),
+        body: JSON.stringify({ matchId, hdpLine1xBet, hdpOdds1xBet, dayOffset: selectedDayOffset }),
       });
       const data = await res.json();
       if (data.success) {
@@ -513,20 +562,22 @@ export default function App() {
   // Auto-advance next day
   const handleAutoAdvanceNextDay = async () => {
     try {
-      setIsLoading(true);
+      setIsSwitchingDay(true);
       const res = await fetch('/api/football/auto-advance-next-day', { method: 'POST' });
       const data = await res.json();
       if (data.success) {
+        setSelectedDayOffset(1);
+        if (data.thaiDateInfo) setActiveThaiDateInfo(data.thaiDateInfo);
         if (data.tip) setCorrectScoreTip(data.tip);
         if (data.pool) setQualifiedPool(data.pool);
         if (data.accumulator) setAccumulator(data.accumulator);
-        showToast('ซิงค์รอบวันถัดไปอัตโนมัติสำเร็จ!');
+        showToast(data.message || 'ซิงค์รอบวันถัดไปอัตโนมัติสำเร็จ!');
       }
     } catch (err) {
       console.error(err);
       showToast('เกิดข้อผิดพลาดในการประมวลผลวันถัดไป', 'error');
     } finally {
-      setIsLoading(false);
+      setIsSwitchingDay(false);
     }
   };
 
@@ -567,7 +618,7 @@ export default function App() {
               </p>
             </div>
             <button
-              onClick={loadInitialData}
+              onClick={() => loadInitialData(selectedDayOffset)}
               className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs transition-colors cursor-pointer"
             >
               <RefreshCw className="w-4 h-4" />
@@ -638,7 +689,7 @@ export default function App() {
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
-                onClick={handleQuickSendTelegramFromBanner}
+                onClick={() => handleQuickSendTelegramFromBanner()}
                 disabled={isSendingTelegramBanner}
                 className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
               >
@@ -742,8 +793,13 @@ export default function App() {
             onUpdateHdpOdds={handleUpdateHdpOdds}
             onCalculateBetBuilder={handleCalculateBetBuilder}
             onCalculateBetConstructor={handleCalculateBetConstructor}
-            onSendToTelegram={handleQuickSendTelegramFromBanner}
+            onSendToTelegram={() => handleQuickSendTelegramFromBanner()}
+            onSendNextDayToTelegram={() => handleQuickSendTelegramFromBanner(1)}
             isSendingTelegram={isSendingTelegramBanner}
+            dayOffset={selectedDayOffset}
+            isSwitchingDay={isSwitchingDay}
+            activeDateLabel={activeThaiDateInfo?.fullThaiDateString}
+            onSwitchDay={handleSwitchDay}
             onNavigateToFacebook={() => {
               setActiveTab('facebook');
               window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -776,6 +832,9 @@ export default function App() {
             onResetStatus={handleResetStatus}
             onAdjustKickoff={handleAdjustKickoff}
             isPosting={isPosting}
+            dayOffset={selectedDayOffset}
+            onSwitchDay={handleSwitchDay}
+            isSwitchingDay={isSwitchingDay}
           />
         )}
 

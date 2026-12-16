@@ -1806,9 +1806,11 @@ export interface ThaiDateInfo {
   minutesUntilNextRelease: number;
 }
 
-export function computeThaiBettingDate(currentTimeMs: number = Date.now()): ThaiDateInfo {
+export function computeThaiBettingDate(currentTimeMs: number = Date.now(), dayOffset: number = 0): ThaiDateInfo {
+  const safeOffset = Number.isFinite(dayOffset) ? Math.trunc(dayOffset) : 0;
+  const effectiveTimeMs = currentTimeMs + safeOffset * 24 * 3600 * 1000;
   // Convert UTC time to Thailand ICT time (UTC+7)
-  const thaiMs = currentTimeMs + 7 * 3600 * 1000;
+  const thaiMs = effectiveTimeMs + 7 * 3600 * 1000;
   const thaiDate = new Date(thaiMs);
 
   const thaiHour = thaiDate.getUTCHours();
@@ -1851,7 +1853,7 @@ export function computeThaiBettingDate(currentTimeMs: number = Date.now()): Thai
   // Next cycle release is tomorrow at 06:00:00 Thai Time (UTC 23:00 of today)
   const nextCycleThaiMs = Date.UTC(activeYear, activeMonth, activeDay + 1, 6, 0, 0);
   const nextCycleUtcMs = nextCycleThaiMs - 7 * 3600 * 1000;
-  const msRemaining = Math.max(0, nextCycleUtcMs - currentTimeMs);
+  const msRemaining = Math.max(0, nextCycleUtcMs - effectiveTimeMs);
   const hoursUntilNextRelease = Math.floor(msRemaining / 3600000);
   const minutesUntilNextRelease = Math.floor((msRemaining % 3600000) / 60000);
 
@@ -3516,7 +3518,19 @@ function buildMarketRecommendations(match: MatchFixture, pool: MatchFixture[] = 
 }
 
 // Function to build a Correct Score Tip from selected match with Triple-Layer Failure Prevention Shield & Daily 06:00 AM Engine
-function buildCorrectScoreTip(match: MatchFixture, thaiInfo: ThaiDateInfo = currentThaiDateInfo): CorrectScoreTip {
+function buildCorrectScoreTip(
+  match: MatchFixture,
+  thaiInfo: ThaiDateInfo = currentThaiDateInfo,
+  poolOverride?: MatchFixture[],
+  verificationOverride?: {
+    source: 'VERIFIED_CATALOG' | 'GEMINI_GOOGLE_SEARCH' | 'MANUAL_VERIFIED' | 'NEEDS_LIVE_SYNC';
+    note: string;
+  }
+): CorrectScoreTip {
+  const activePool = poolOverride || realQualifiedPool;
+  const verSource = verificationOverride?.source || currentVerificationSource;
+  const verNote = verificationOverride?.note || currentVerificationNote;
+  const isAdvanceDay = thaiInfo.dateKey !== currentThaiDateInfo.dateKey;
   const kickOffDate = new Date(match.kickOffTime);
   const now = Date.now();
   const minutesUntilKickoff = Math.max(0, Math.round((kickOffDate.getTime() - now) / 60000));
@@ -3545,7 +3559,7 @@ function buildCorrectScoreTip(match: MatchFixture, thaiInfo: ThaiDateInfo = curr
     secondaryExactScore: secondaryScoreSafe,
   });
 
-  const marketRecommendations = buildMarketRecommendations(match, realQualifiedPool);
+  const marketRecommendations = buildMarketRecommendations(match, activePool);
 
   // Ensure Bet Builder catalog, presets, and active slip exist on the match
   if (!match.betBuilderCatalog || !match.betBuilderPresets || !match.activeBetBuilder) {
@@ -3577,12 +3591,12 @@ function buildCorrectScoreTip(match: MatchFixture, thaiInfo: ThaiDateInfo = curr
 
   // Build 1xBet Bet Constructor (ตัวสร้างเดิมพัน: เลือก 2 ทีมขึ้นไปเป็น ทีม 1 vs ทีม 2)
   const { presets: betConstructorPresets, defaultEvaluation: defaultConstructor } =
-    buildBetConstructorPresetsForPool(realQualifiedPool);
+    buildBetConstructorPresetsForPool(activePool);
   const savedConstructor = savedBetConstructorCache[thaiInfo.dateKey];
   let betConstructor = defaultConstructor;
   if (savedConstructor && savedConstructor.team1SlotIds.length > 0 && savedConstructor.team2SlotIds.length > 0) {
     const customEval = evaluateBetConstructor(
-      realQualifiedPool,
+      activePool,
       savedConstructor.team1SlotIds,
       savedConstructor.team2SlotIds,
       savedConstructor.marketId,
@@ -3631,10 +3645,14 @@ function buildCorrectScoreTip(match: MatchFixture, thaiInfo: ThaiDateInfo = curr
 
   return {
     tipId: `SG-BB1X-${thaiInfo.dateKey}-${match.id.toUpperCase()}`,
-    date: `${thaiInfo.fullThaiDateString} (ตารางแข่งขันจริงวันนี้ ออกโพย 06:00 น.)`,
-    todayDayLabel: `${thaiInfo.fullThaiDateString} (อัปเดต 06:00 น. / แจ้งเตือน Telegram 06:30 น.)`,
+    date: isAdvanceDay
+      ? `${thaiInfo.fullThaiDateString} (ตารางล่วงหน้าวันถัดไป +1 วัน)`
+      : `${thaiInfo.fullThaiDateString} (ตารางแข่งขันจริงวันนี้ ออกโพย 06:00 น.)`,
+    todayDayLabel: isAdvanceDay
+      ? `${thaiInfo.fullThaiDateString} (ตารางวันถัดไปล่วงหน้า)`
+      : `${thaiInfo.fullThaiDateString} (อัปเดต 06:00 น. / แจ้งเตือน Telegram 06:30 น.)`,
     selectedMatch: match,
-    qualifiedPool: realQualifiedPool,
+    qualifiedPool: activePool,
     primaryScore: match.predictedExactScore,
     secondaryScore: secondaryScoreSafe,
     primaryOdds,
@@ -3647,10 +3665,10 @@ function buildCorrectScoreTip(match: MatchFixture, thaiInfo: ThaiDateInfo = curr
     summaryThai: betConstructor.isValid
       ? `1xBet ตัวสร้างเดิมพัน (${thaiInfo.fullThaiDateString}): ทีม 1 [${betConstructor.team1.map((t) => t.teamName).join(' + ')}] VS ทีม 2 [${betConstructor.team2.map((t) => t.teamName).join(' + ')}] → เลือก ${betConstructor.primaryMarket.labelThai} @${betConstructor.primaryMarket.odds.toFixed(2)} (โอกาสเข้า ${betConstructor.primaryMarket.probability}%)`
       : `บิล 1xBet Bet Builder (${thaiInfo.fullThaiDateString}): [${match.league}] ${match.homeTeam} พบ ${match.awayTeam} — รวม ${activeSlip.selectedLegs.length} ขา @${activeSlip.combinedOdds.toFixed(2)}`,
-    isRealMatchSchedule: currentVerificationSource !== 'NEEDS_LIVE_SYNC',
-    dataSource: `Verified 100-Source >98% Consensus · 1xBet ตัวสร้างเดิมพัน (${currentVerificationSource})`,
-    verificationSource: currentVerificationSource,
-    verificationNote: currentVerificationNote,
+    isRealMatchSchedule: verSource !== 'NEEDS_LIVE_SYNC',
+    dataSource: `Verified 100-Source >98% Consensus · 1xBet ตัวสร้างเดิมพัน (${verSource})`,
+    verificationSource: verSource,
+    verificationNote: verNote,
     marketRecommendations,
     betBuilderSlip: activeSlip,
     betBuilderCatalog: match.betBuilderCatalog,
@@ -3747,7 +3765,11 @@ function evaluateMatchAgainst1xBetCriteria(m: MatchFixture, criteria: RandomPick
 }
 
 // Function to select random best match prioritizing Consensus >98% & strict 1xBet Asian Handicap criteria
-function getRandomBestMatchWithReport(excludeId?: string, rawCriteria?: Partial<RandomPickOneXBetCriteria>) {
+function getRandomBestMatchWithReport(
+  excludeId?: string,
+  rawCriteria?: Partial<RandomPickOneXBetCriteria>,
+  poolOverride: MatchFixture[] = realQualifiedPool
+) {
   const criteria: RandomPickOneXBetCriteria = {
     requireQuarterLine: rawCriteria?.requireQuarterLine ?? DEFAULT_1XBET_RANDOM_CRITERIA.requireQuarterLine,
     maxAbsHdpLine:
@@ -3759,7 +3781,7 @@ function getRandomBestMatchWithReport(excludeId?: string, rawCriteria?: Partial<
     requireConsensus98: rawCriteria?.requireConsensus98 ?? DEFAULT_1XBET_RANDOM_CRITERIA.requireConsensus98,
   };
 
-  const evaluations = realQualifiedPool.map((m) => evaluateMatchAgainst1xBetCriteria(m, criteria));
+  const evaluations = poolOverride.map((m) => evaluateMatchAgainst1xBetCriteria(m, criteria));
   const passedAll = evaluations.filter((e) => e.passed);
   const excludedDetails = evaluations
     .filter((e) => !e.passed)
@@ -3857,22 +3879,30 @@ function archiveFinishedMatchesUpTo(activeDateKey: string): void {
 }
 
 // 3-match accumulator using top 3 real matches
-function build3FoldAccumulatorSlip(matches: MatchFixture[], thaiInfo: ThaiDateInfo = currentThaiDateInfo): AccumulatorTicket {
-  const combinedOdds = parseFloat(matches.reduce((acc, m) => acc * m.decimalOdds, 1).toFixed(2));
-  const rawCompound = matches.reduce((acc, m) => acc * (m.individualWinProbability / 100), 1);
+function build3FoldAccumulatorSlip(
+  matches: MatchFixture[],
+  thaiInfo: ThaiDateInfo = currentThaiDateInfo,
+  tipOverride?: CorrectScoreTip
+): AccumulatorTicket {
+  const safeMatches = matches.length > 0 ? matches : realQualifiedPool.slice(0, 3);
+  const combinedOdds = parseFloat(safeMatches.reduce((acc, m) => acc * m.decimalOdds, 1).toFixed(2));
+  const rawCompound = safeMatches.reduce((acc, m) => acc * (m.individualWinProbability / 100), 1);
   const compoundProbability = parseFloat((rawCompound * 100).toFixed(1));
-  const sortedTimes = [...matches].map((m) => new Date(m.kickOffTime).getTime()).sort((a, b) => a - b);
+  const sortedTimes = [...safeMatches].map((m) => new Date(m.kickOffTime).getTime()).sort((a, b) => a - b);
   const earliestTime = new Date(sortedTimes[0] || Date.now());
   const scheduledTime = new Date(earliestTime.getTime() - facebookConfig.autoPostLeadHours * 3600 * 1000);
   const avgConfidence = parseFloat(
-    (matches.reduce((acc, m) => acc + m.individualWinProbability, 0) / matches.length).toFixed(1)
+    (safeMatches.reduce((acc, m) => acc + m.individualWinProbability, 0) / Math.max(1, safeMatches.length)).toFixed(1)
   );
+  const isAdvanceDay = thaiInfo.dateKey !== currentThaiDateInfo.dateKey;
 
   return {
     ticketId: `SG-ACC-${thaiInfo.dateKey}`,
-    date: `${thaiInfo.fullThaiDateString} (ตารางแข่งขันจริงวันนี้ ออกโพย 06:00 น.)`,
+    date: isAdvanceDay
+      ? `${thaiInfo.fullThaiDateString} (ตารางล่วงหน้าวันถัดไป +1 วัน)`
+      : `${thaiInfo.fullThaiDateString} (ตารางแข่งขันจริงวันนี้ ออกโพย 06:00 น.)`,
     status: 'PENDING',
-    matches,
+    matches: safeMatches,
     combinedOdds,
     compoundProbability,
     earliestKickOff: earliestTime.toISOString(),
@@ -3882,7 +3912,7 @@ function build3FoldAccumulatorSlip(matches: MatchFixture[], thaiInfo: ThaiDateIn
     confidenceScore: avgConfidence,
     isRealMatchSchedule: true,
     dataSource: `Verified Real Fixtures (${thaiInfo.dayOfWeekNameThai} 06:00 AM Daily Release Engine)`,
-    correctScoreTip: currentCorrectScoreTip,
+    correctScoreTip: tipOverride || currentCorrectScoreTip,
   };
 }
 
@@ -4223,7 +4253,10 @@ function getEarliestActiveSlipKickoffIso(tip: CorrectScoreTip): string {
   return tip.selectedMatch.kickOffTime;
 }
 
-function formatTelegramGoldenMatchMessage(tip: CorrectScoreTip): string {
+function formatTelegramGoldenMatchMessage(
+  tip: CorrectScoreTip,
+  options?: { isAdvanceNextDay?: boolean }
+): string {
   const m = tip.selectedMatch;
   const bc = tip.betConstructor;
   const slip = tip.betBuilderSlip || m.activeBetBuilder;
@@ -4235,7 +4268,11 @@ function formatTelegramGoldenMatchMessage(tip: CorrectScoreTip): string {
   });
   const lines: string[] = [];
 
-  lines.push(`🧩 <b>[KickAI · 1xBet ตัวสร้างเดิมพัน (Bet Constructor)]</b>`);
+  lines.push(
+    options?.isAdvanceNextDay
+      ? `🧩 <b>[KickAI · 1xBet ตัวสร้างเดิมพัน (ล่วงหน้าวันถัดไป)]</b>`
+      : `🧩 <b>[KickAI · 1xBet ตัวสร้างเดิมพัน (Bet Constructor)]</b>`
+  );
   lines.push(`📅 <b>รอบวัน:</b> ${escapeTelegramHtml(tip.todayDayLabel || tip.date)}`);
   lines.push(`⏰ <b>ปิดรับคู่แรก:</b> ${escapeTelegramHtml(cutoffClockThai)} น. (เวลาไทย)`);
   lines.push(`━━━━━━━━━━━━━━━━━━━━`);
@@ -4516,11 +4553,21 @@ async function sendTelegramPlainWarning(messageText: string): Promise<void> {
 }
 
 async function sendTelegramGoldenNotification(
-  triggerType: 'DAILY_0630_CRON' | 'MANUAL_TEST' | 'UPTIMEROBOT_CRON'
+  triggerType: 'DAILY_0630_CRON' | 'MANUAL_TEST' | 'UPTIMEROBOT_CRON',
+  options?: {
+    tip?: CorrectScoreTip;
+    thaiInfo?: ThaiDateInfo;
+    isAdvanceNextDay?: boolean;
+  }
 ): Promise<{ ok: boolean; log: TelegramNotificationLog }> {
-  const m = currentCorrectScoreTip.selectedMatch;
-  const matchTitle = `${m.homeTeam} vs ${m.awayTeam}`;
-  const textMsg = formatTelegramGoldenMatchMessage(currentCorrectScoreTip);
+  const targetTip = options?.tip || currentCorrectScoreTip;
+  const targetThaiInfo = options?.thaiInfo || currentThaiDateInfo;
+  const isAdvanceNextDay = Boolean(options?.isAdvanceNextDay);
+  const m = targetTip.selectedMatch;
+  const matchTitle = isAdvanceNextDay
+    ? `[วันถัดไป ${targetThaiInfo.shortThaiDateString}] ${m.homeTeam} vs ${m.awayTeam}`
+    : `${m.homeTeam} vs ${m.awayTeam}`;
+  const textMsg = formatTelegramGoldenMatchMessage(targetTip, { isAdvanceNextDay });
   const targetDisplay = telegramConfig.chatId || 'SANDBOX_PREVIEW';
 
   let status: 'SUCCESS' | 'SIMULATED' | 'FAILED' = 'SIMULATED';
@@ -4541,7 +4588,9 @@ async function sendTelegramGoldenNotification(
       const tgJson: any = await tgRes.json().catch(() => ({}));
       if (tgRes.ok && tgJson.ok !== false) {
         status = 'SUCCESS';
-        apiResponseMsg = `Telegram Bot API HTTP ${tgRes.status} OK: ส่งแจ้งเตือนเข้า Chat (${telegramConfig.chatId}) สำเร็จ! (Msg ID: ${tgJson.result?.message_id || 'ok'})`;
+        apiResponseMsg = isAdvanceNextDay
+          ? `ส่งข้อมูลวันถัดไป (${targetThaiInfo.fullThaiDateString}) เข้า Telegram (${telegramConfig.chatId}) สำเร็จ! (Msg ID: ${tgJson.result?.message_id || 'ok'})`
+          : `Telegram Bot API HTTP ${tgRes.status} OK: ส่งแจ้งเตือนเข้า Chat (${telegramConfig.chatId}) สำเร็จ! (Msg ID: ${tgJson.result?.message_id || 'ok'})`;
       } else {
         status = 'FAILED';
         apiResponseMsg = `Telegram API Error HTTP ${tgRes.status}: ${tgJson.description || 'Invalid bot token or chat_id'}`;
@@ -4556,8 +4605,8 @@ async function sendTelegramGoldenNotification(
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          event: 'TELEGRAM_GOLDEN_X2_0630',
-          dateKey: currentThaiDateInfo.dateKey,
+          event: isAdvanceNextDay ? 'TELEGRAM_NEXT_DAY_PREVIEW' : 'TELEGRAM_GOLDEN_X2_0630',
+          dateKey: targetThaiInfo.dateKey,
           matchTitle,
           message: stripTelegramHtmlForPreview(textMsg),
         }),
@@ -4573,7 +4622,7 @@ async function sendTelegramGoldenNotification(
   const logEntry: TelegramNotificationLog = {
     id: `tg-log-${Date.now()}`,
     timestamp: new Date().toISOString(),
-    dateKey: currentThaiDateInfo.dateKey,
+    dateKey: targetThaiInfo.dateKey,
     triggerType,
     status,
     chatId: targetDisplay,
@@ -4585,16 +4634,17 @@ async function sendTelegramGoldenNotification(
   telegramLogs.unshift(logEntry);
   if (telegramLogs.length > 30) telegramLogs = telegramLogs.slice(0, 30);
 
-  // CRITICAL FIX: Only mark lastSentDateKey / lastRealSentDateKey on actual SUCCESS!
-  // Never let SIMULATED or FAILED lock out real deliveries for the rest of the day.
+  // Only update today's real delivery lock when sending TODAY's round, so sending tomorrow's preview never blocks tomorrow's 06:30 auto cron!
   if (status === 'SUCCESS') {
-    telegramConfig.lastSentDateKey = currentThaiDateInfo.dateKey;
-    telegramConfig.lastRealSentDateKey = currentThaiDateInfo.dateKey;
-    telegramConfig.lastSentAt = new Date().toISOString();
+    if (!isAdvanceNextDay) {
+      telegramConfig.lastSentDateKey = targetThaiInfo.dateKey;
+      telegramConfig.lastRealSentDateKey = targetThaiInfo.dateKey;
+      telegramConfig.lastSentAt = new Date().toISOString();
+    }
     telegramConfig.lastBlockedReason = '';
     telegramConfig.lastErrorDetail = '';
-  } else if (status === 'SIMULATED') {
-    telegramConfig.lastSimulatedDateKey = currentThaiDateInfo.dateKey;
+  } else if (status === 'SIMULATED' && !isAdvanceNextDay) {
+    telegramConfig.lastSimulatedDateKey = targetThaiInfo.dateKey;
     telegramConfig.lastBlockedReason = 'MISSING_CREDENTIALS';
   } else if (status === 'FAILED') {
     telegramConfig.lastBlockedReason = 'TELEGRAM_API_ERROR';
@@ -4842,29 +4892,105 @@ if (!IS_VERCEL) {
   }, 30000);
 }
 
-// --- REST API ENDPOINTS ---
+// --- DAY-OFFSET SLATE RESOLVER (0 = Today, 1 = Next Day Preview/Send without disturbing Daily Cron State) ---
+const selectedMatchIdByDateKey: Record<string, string> = {};
 
-// 1. Get current Super Golden Tip, Qualified Real Pool, accumulator, and Telegram diagnostics
-app.get('/api/football/today', async (_req, res) => {
-  autoRolloverIfExpired();
-  // If today's date isn't loaded OR cached slate is below CURRENT_SLATE_VERSION (e.g. had lower-tier minnow ties), refresh live official fixtures!
-  const needsUpgrade = isSlateNeedsUpgrade(groundedSlateCache[currentThaiDateInfo.dateKey]);
-  if (currentVerificationSource === 'NEEDS_LIVE_SYNC' || needsUpgrade) {
+function parseDayOffset(val: unknown): 0 | 1 {
+  return Number(val) === 1 ? 1 : 0;
+}
+
+interface ResolvedDaySlate {
+  dayOffset: 0 | 1;
+  thaiInfo: ThaiDateInfo;
+  pool: MatchFixture[];
+  tip: CorrectScoreTip;
+  accumulator: AccumulatorTicket;
+  reserves: MatchFixture[];
+  verificationSource: 'VERIFIED_CATALOG' | 'GEMINI_GOOGLE_SEARCH' | 'MANUAL_VERIFIED' | 'NEEDS_LIVE_SYNC';
+  verificationNote: string;
+}
+
+async function resolveSlateForDayOffset(
+  dayOffset: 0 | 1,
+  options: { forceRefresh?: boolean; skipLiveSync?: boolean } = {}
+): Promise<ResolvedDaySlate> {
+  ensureDailyCycleSynchronized(false);
+
+  if (dayOffset === 0) {
+    const needsUpgrade = isSlateNeedsUpgrade(groundedSlateCache[currentThaiDateInfo.dateKey]);
+    if (!options.skipLiveSync && (options.forceRefresh || currentVerificationSource === 'NEEDS_LIVE_SYNC' || needsUpgrade)) {
+      await Promise.race([
+        ensureRealFixturesLoadedForDate(currentThaiDateInfo, {
+          forceRefresh: Boolean(options.forceRefresh) || needsUpgrade,
+        }).catch(() => null),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 6500)),
+      ]);
+    }
+    return {
+      dayOffset: 0,
+      thaiInfo: currentThaiDateInfo,
+      pool: realQualifiedPool,
+      tip: currentCorrectScoreTip,
+      accumulator: currentAccumulator,
+      reserves: currentReserves,
+      verificationSource: currentVerificationSource,
+      verificationNote: currentVerificationNote,
+    };
+  }
+
+  const nextThaiInfo = computeThaiBettingDate(Date.now(), 1);
+  const cachedNext = groundedSlateCache[nextThaiInfo.dateKey];
+  const needsNextSync = !cachedNext || cachedNext.matches.length === 0 || isSlateNeedsUpgrade(cachedNext);
+  if (!options.skipLiveSync && (options.forceRefresh || needsNextSync)) {
     await Promise.race([
-      ensureRealFixturesLoadedForDate(currentThaiDateInfo, { forceRefresh: needsUpgrade }).catch(() => null),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 6500)),
+      ensureRealFixturesLoadedForDate(nextThaiInfo, {
+        forceRefresh: Boolean(options.forceRefresh) || isSlateNeedsUpgrade(cachedNext),
+      }).catch(() => null),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 7500)),
     ]);
   }
+
+  const poolResult = getQualifiedPoolForDate(nextThaiInfo);
+  const nextPool = poolResult.matches;
+  const preferredId = selectedMatchIdByDateKey[nextThaiInfo.dateKey];
+  const preferredMatch = preferredId ? nextPool.find((m) => m.id === preferredId) : undefined;
+  const primaryMatch = preferredMatch || selectPrimarySuperGoldenMatch(nextPool);
+  const nextTip = buildCorrectScoreTip(primaryMatch, nextThaiInfo, nextPool, {
+    source: poolResult.verificationSource,
+    note: poolResult.verificationNote,
+  });
+  const nextAccumulator = build3FoldAccumulatorSlip(nextPool.slice(0, 3), nextThaiInfo, nextTip);
+
+  return {
+    dayOffset: 1,
+    thaiInfo: nextThaiInfo,
+    pool: nextPool,
+    tip: nextTip,
+    accumulator: nextAccumulator,
+    reserves: nextPool.slice(3),
+    verificationSource: poolResult.verificationSource,
+    verificationNote: poolResult.verificationNote,
+  };
+}
+
+// --- REST API ENDPOINTS ---
+
+// 1. Get current Super Golden Tip, Qualified Real Pool, accumulator, and Telegram diagnostics (supports ?dayOffset=0|1)
+app.get('/api/football/today', async (req, res) => {
+  const dayOffset = parseDayOffset(req.query.dayOffset);
+  const slate = await resolveSlateForDayOffset(dayOffset);
   // Persistent Node triggers Telegram catch-up asynchronously; Vercel uses /api/cron.
   if (!IS_VERCEL) {
     checkAndTriggerDaily0630Telegram('API_TODAY').catch(() => null);
   }
   const telegramDiagnostics = buildTelegramDiagnostics();
   res.json({
-    tip: currentCorrectScoreTip,
-    pool: realQualifiedPool,
-    accumulator: currentAccumulator,
-    reserves: currentReserves,
+    dayOffset: slate.dayOffset,
+    thaiDateInfo: slate.thaiInfo,
+    tip: slate.tip,
+    pool: slate.pool,
+    accumulator: slate.accumulator,
+    reserves: slate.reserves,
     config: facebookConfig,
     audits: pastMatchAudits,
     marketComparison: monthlyComparisonCache,
@@ -4897,22 +5023,24 @@ app.get('/api/football/market-comparison', (_req, res) => {
   });
 });
 
-// 1.01 Force Sync Today's Schedule & Autonomous Rollover
-app.post('/api/football/sync-today-schedule', async (_req, res) => {
-  ensureDailyCycleSynchronized(true);
-  if (currentVerificationSource === 'NEEDS_LIVE_SYNC' || isSlateNeedsUpgrade(groundedSlateCache[currentThaiDateInfo.dateKey])) {
-    await ensureRealFixturesLoadedForDate(currentThaiDateInfo, { forceRefresh: true }).catch(() => null);
+// 1.01 Force Sync Today's Schedule & Autonomous Rollover (supports dayOffset=0|1)
+app.post('/api/football/sync-today-schedule', async (req, res) => {
+  const dayOffset = parseDayOffset(req.body?.dayOffset ?? req.query.dayOffset);
+  if (dayOffset === 0) {
+    ensureDailyCycleSynchronized(true);
   }
+  const slate = await resolveSlateForDayOffset(dayOffset, { forceRefresh: true });
 
   res.json({
     success: true,
-    message: `ระบบซิงค์รอบเวลา ${currentThaiDateInfo.fullThaiDateString} อัตโนมัติสำเร็จ! ออกโพยรอบ 06:00 น. ตรงเวลา 100% พร้อมบันทึกประวัติคู่ที่แข่งจบแล้วเรียบร้อย`,
-    tip: currentCorrectScoreTip,
-    pool: realQualifiedPool,
-    accumulator: currentAccumulator,
-    reserves: currentReserves,
+    dayOffset: slate.dayOffset,
+    message: `ระบบซิงค์รอบเวลา ${slate.thaiInfo.fullThaiDateString} อัตโนมัติสำเร็จ!`,
+    tip: slate.tip,
+    pool: slate.pool,
+    accumulator: slate.accumulator,
+    reserves: slate.reserves,
     audits: pastMatchAudits,
-    thaiDateInfo: currentThaiDateInfo,
+    thaiDateInfo: slate.thaiInfo,
   });
 });
 
@@ -4928,22 +5056,31 @@ app.get('/api/football/audits', (_req, res) => {
 
 // 1.1 Randomly pick the best match with factor convergence >98% AND 1xBet Bet Builder synergy
 app.post('/api/football/random-best-pick', async (req, res) => {
-  const { excludeId, oneXBetCriteria } = req.body || {};
-  const result = getRandomBestMatchWithReport(excludeId || currentCorrectScoreTip.selectedMatch.id, oneXBetCriteria);
+  const { excludeId, oneXBetCriteria, dayOffset: rawDayOffset } = req.body || {};
+  const dayOffset = parseDayOffset(rawDayOffset);
+  const slate = await resolveSlateForDayOffset(dayOffset, { skipLiveSync: false });
+  const result = getRandomBestMatchWithReport(excludeId || slate.tip.selectedMatch.id, oneXBetCriteria, slate.pool);
   const { selected, selectedHdp, report } = result;
-  currentCorrectScoreTip = buildCorrectScoreTip(selected);
-  currentAccumulator.correctScoreTip = currentCorrectScoreTip;
+  selectedMatchIdByDateKey[slate.thaiInfo.dateKey] = selected.id;
+  const updatedTip = buildCorrectScoreTip(selected, slate.thaiInfo, slate.pool, {
+    source: slate.verificationSource,
+    note: slate.verificationNote,
+  });
+  if (dayOffset === 0) {
+    currentCorrectScoreTip = updatedTip;
+    currentAccumulator.correctScoreTip = updatedTip;
+  }
   savePersistedState();
   await flushKVSave();
 
-  const slip = currentCorrectScoreTip.betBuilderSlip || selected.activeBetBuilder;
+  const slip = updatedTip.betBuilderSlip || selected.activeBetBuilder;
   const summaryStatus = report.fallbackUsed
     ? `เลือกคู่สำรองที่ผ่าน Consensus >98% สูงสุด`
     : `ผ่านเกณฑ์ 1xBet + Consensus >98% (${report.qualifiedCount}/${report.totalEvaluated} คู่)`;
 
   res.json({
     success: true,
-    tip: currentCorrectScoreTip,
+    tip: updatedTip,
     oneXBetFilterReport: report,
     message: `สุ่มเลือกคู่ 1xBet Bet Builder: ${selected.homeTeam} พบ ${selected.awayTeam} | ${slip ? `${slip.selectedLegs.length} ขา @${slip.combinedOdds.toFixed(2)}` : `${selectedHdp.handicapLine} @${selectedHdp.handicapOdds.toFixed(2)}`} (ฉันทามติ ${selected.consensusAgreementRate}%) — ${summaryStatus}`,
   });
@@ -4951,30 +5088,41 @@ app.post('/api/football/random-best-pick', async (req, res) => {
 
 // 1.2 Select a specific real match from the qualified pool
 app.post('/api/football/select-match', async (req, res) => {
-  const { matchId } = req.body;
-  const match = realQualifiedPool.find((m) => m.id === matchId);
+  const { matchId, dayOffset: rawDayOffset } = req.body || {};
+  const dayOffset = parseDayOffset(rawDayOffset);
+  const slate = await resolveSlateForDayOffset(dayOffset, { skipLiveSync: false });
+  const match = slate.pool.find((m) => m.id === matchId);
   if (!match) {
     res.status(404).json({ error: 'ไม่พบคู่แข่งขันที่ระบุ' });
     return;
   }
 
-  currentCorrectScoreTip = buildCorrectScoreTip(match);
-  currentAccumulator.correctScoreTip = currentCorrectScoreTip;
+  selectedMatchIdByDateKey[slate.thaiInfo.dateKey] = match.id;
+  const updatedTip = buildCorrectScoreTip(match, slate.thaiInfo, slate.pool, {
+    source: slate.verificationSource,
+    note: slate.verificationNote,
+  });
+  if (dayOffset === 0) {
+    currentCorrectScoreTip = updatedTip;
+    currentAccumulator.correctScoreTip = updatedTip;
+  }
   savePersistedState();
   await flushKVSave();
 
   res.json({
     success: true,
-    tip: currentCorrectScoreTip,
+    tip: updatedTip,
     message: `เปิด 1xBet Bet Builder คู่ [${match.league}] ${match.homeTeam} พบ ${match.awayTeam} เรียบร้อย!`,
   });
 });
 
 // 1.3 Calculate / Save Custom 1xBet Bet Builder Slip (Correlation + Conflict Check)
 app.post('/api/football/bet-builder/calculate', async (req, res) => {
-  const { matchId, legIds, presetKey, saveAsActive } = req.body || {};
-  const targetId = matchId || currentCorrectScoreTip.selectedMatch.id;
-  const targetMatch = realQualifiedPool.find((m) => m.id === targetId);
+  const { matchId, legIds, presetKey, saveAsActive, dayOffset: rawDayOffset } = req.body || {};
+  const dayOffset = parseDayOffset(rawDayOffset);
+  const slate = await resolveSlateForDayOffset(dayOffset, { skipLiveSync: false });
+  const targetId = matchId || slate.tip.selectedMatch.id;
+  const targetMatch = slate.pool.find((m) => m.id === targetId);
   if (!targetMatch) {
     res.status(404).json({ success: false, error: 'ไม่พบคู่แข่งขันที่ระบุ' });
     return;
@@ -4982,7 +5130,7 @@ app.post('/api/football/bet-builder/calculate', async (req, res) => {
 
   // Ensure Bet Builder catalog exists
   if (!targetMatch.betBuilderCatalog || !targetMatch.betBuilderPresets) {
-    buildCorrectScoreTip(targetMatch);
+    buildCorrectScoreTip(targetMatch, slate.thaiInfo, slate.pool);
   }
   const catalog = targetMatch.betBuilderCatalog || [];
   const presets = targetMatch.betBuilderPresets;
@@ -4995,18 +5143,26 @@ app.post('/api/football/bet-builder/calculate', async (req, res) => {
     evaluation = evaluateBetBuilderSelection(catalog, requestedIds, 'CUSTOM', 'จัดชุด 1xBet Bet Builder เอง');
   }
 
+  let updatedTip: CorrectScoreTip | undefined;
   if (saveAsActive && evaluation.isValid) {
     targetMatch.activeBetBuilder = evaluation;
     targetMatch.recommendedPick = `1xBet Bet Builder (${evaluation.selectedLegs.length} ขา) @${evaluation.combinedOdds.toFixed(2)}`;
     targetMatch.marketType = `1xBet Bet Builder ${evaluation.selectedLegs.length} Legs (@${evaluation.combinedOdds.toFixed(2)} · เข้า ${evaluation.estimatedHitProb}%)`;
     targetMatch.decimalOdds = evaluation.combinedOdds;
 
-    if (groundedSlateCache[currentThaiDateInfo.dateKey]) {
-      groundedSlateCache[currentThaiDateInfo.dateKey].matches = realQualifiedPool;
+    if (groundedSlateCache[slate.thaiInfo.dateKey]) {
+      groundedSlateCache[slate.thaiInfo.dateKey].matches = slate.pool;
     }
 
-    currentCorrectScoreTip = buildCorrectScoreTip(targetMatch);
-    currentAccumulator.correctScoreTip = currentCorrectScoreTip;
+    selectedMatchIdByDateKey[slate.thaiInfo.dateKey] = targetMatch.id;
+    updatedTip = buildCorrectScoreTip(targetMatch, slate.thaiInfo, slate.pool, {
+      source: slate.verificationSource,
+      note: slate.verificationNote,
+    });
+    if (dayOffset === 0) {
+      currentCorrectScoreTip = updatedTip;
+      currentAccumulator.correctScoreTip = updatedTip;
+    }
     savePersistedState();
     await flushKVSave();
   }
@@ -5014,8 +5170,8 @@ app.post('/api/football/bet-builder/calculate', async (req, res) => {
   res.json({
     success: true,
     evaluation,
-    tip: saveAsActive ? currentCorrectScoreTip : undefined,
-    pool: saveAsActive ? realQualifiedPool : undefined,
+    tip: updatedTip,
+    pool: saveAsActive ? slate.pool : undefined,
     message: saveAsActive && evaluation.isValid
       ? `บันทึกบิล 1xBet Bet Builder (${evaluation.selectedLegs.length} ขา · @${evaluation.combinedOdds.toFixed(2)}) เป็นโพยหลักสำหรับ Telegram/FB เรียบร้อย!`
       : evaluation.conflicts.length > 0
@@ -5026,8 +5182,10 @@ app.post('/api/football/bet-builder/calculate', async (req, res) => {
 
 // 1.4 Calculate / Save 1xBet Bet Constructor (ตัวสร้างเดิมพัน: เลือกทีมลง ทีม 1 VS ทีม 2 จากหลายคู่)
 app.post('/api/football/bet-constructor/calculate', async (req, res) => {
-  const { team1SlotIds, team2SlotIds, marketId, presetKey, saveAsActive } = req.body || {};
-  const presetsObj = buildBetConstructorPresetsForPool(realQualifiedPool).presets;
+  const { team1SlotIds, team2SlotIds, marketId, presetKey, saveAsActive, dayOffset: rawDayOffset } = req.body || {};
+  const dayOffset = parseDayOffset(rawDayOffset);
+  const slate = await resolveSlateForDayOffset(dayOffset, { skipLiveSync: false });
+  const presetsObj = buildBetConstructorPresetsForPool(slate.pool).presets;
 
   let evaluation: BetConstructorEvaluation;
   if (
@@ -5040,7 +5198,7 @@ app.post('/api/football/bet-constructor/calculate', async (req, res) => {
     const presetBase = presetsObj[presetKey as keyof BetConstructorPresets];
     evaluation = marketId
       ? evaluateBetConstructor(
-          realQualifiedPool,
+          slate.pool,
           presetBase.team1.map((t) => t.slotId),
           presetBase.team2.map((t) => t.slotId),
           marketId,
@@ -5052,7 +5210,7 @@ app.post('/api/football/bet-constructor/calculate', async (req, res) => {
     const t1Ids: string[] = Array.isArray(team1SlotIds) ? team1SlotIds.map(String) : [];
     const t2Ids: string[] = Array.isArray(team2SlotIds) ? team2SlotIds.map(String) : [];
     evaluation = evaluateBetConstructor(
-      realQualifiedPool,
+      slate.pool,
       t1Ids,
       t2Ids,
       marketId ? String(marketId) : undefined,
@@ -5063,15 +5221,22 @@ app.post('/api/football/bet-constructor/calculate', async (req, res) => {
     );
   }
 
+  let updatedTip: CorrectScoreTip | undefined;
   if (saveAsActive && evaluation.isValid) {
-    savedBetConstructorCache[currentThaiDateInfo.dateKey] = {
+    savedBetConstructorCache[slate.thaiInfo.dateKey] = {
       team1SlotIds: evaluation.team1.map((t) => t.slotId),
       team2SlotIds: evaluation.team2.map((t) => t.slotId),
       marketId: evaluation.primaryMarket.id,
       presetKey: evaluation.presetKey,
     };
-    currentCorrectScoreTip = buildCorrectScoreTip(currentCorrectScoreTip.selectedMatch);
-    currentAccumulator.correctScoreTip = currentCorrectScoreTip;
+    updatedTip = buildCorrectScoreTip(slate.tip.selectedMatch, slate.thaiInfo, slate.pool, {
+      source: slate.verificationSource,
+      note: slate.verificationNote,
+    });
+    if (dayOffset === 0) {
+      currentCorrectScoreTip = updatedTip;
+      currentAccumulator.correctScoreTip = updatedTip;
+    }
     savePersistedState();
     await flushKVSave();
   }
@@ -5079,10 +5244,10 @@ app.post('/api/football/bet-constructor/calculate', async (req, res) => {
   res.json({
     success: true,
     evaluation,
-    tip: saveAsActive ? currentCorrectScoreTip : undefined,
+    tip: updatedTip,
     message:
       saveAsActive && evaluation.isValid
-        ? `บันทึกบิล ตัวสร้างเดิมพัน (ทีม 1: ${evaluation.team1.map((t) => t.teamName).join('+')} vs ทีม 2: ${evaluation.team2.map((t) => t.teamName).join('+')}) เป็นโพยหลักสำหรับ Telegram 06:30 / FB เรียบร้อย!`
+        ? `บันทึกบิล ตัวสร้างเดิมพัน (${slate.thaiInfo.shortThaiDateString}: ${evaluation.team1.map((t) => t.teamName).join('+')} vs ${evaluation.team2.map((t) => t.teamName).join('+')}) เป็นโพยหลักสำหรับ Telegram เรียบร้อย!`
         : evaluation.conflicts.length > 0
         ? evaluation.conflicts[0]
         : `คำนวณ ทีม 1 (${evaluation.team1TotalXg} xG) vs ทีม 2 (${evaluation.team2TotalXg} xG) สำเร็จ`,
@@ -5090,34 +5255,48 @@ app.post('/api/football/bet-constructor/calculate', async (req, res) => {
 });
 
 // 2. Real-time Fixture Sync (ESPN Official Soccer Feeds + Optional Gemini Google Search Enrichment)
-app.post('/api/football/sync-real-schedule', async (_req, res) => {
-  const thaiInfo = computeThaiBettingDate();
+app.post('/api/football/sync-real-schedule', async (req, res) => {
+  const dayOffset = parseDayOffset(req.body?.dayOffset ?? req.query.dayOffset);
+  const thaiInfo = computeThaiBettingDate(Date.now(), dayOffset);
   try {
     // Step 1: Always pull fresh real official schedules & real bookmaker odds from ESPN Public Feeds (zero quota limit!)
     const espnMatches = await fetchRealFixturesFromPublicFeeds(thaiInfo);
     if (espnMatches.length > 0) {
       const fetchedAt = new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }) + ' น.';
-      currentVerificationSource = 'VERIFIED_CATALOG';
-      currentVerificationNote = `ตารางแข่งจริงอัปเดตสด ${espnMatches.length} คู่ จากฟีดกีฬาโลก ESPN + ราคาตลาดจริง (${fetchedAt})`;
+      const syncNote = `ตารางแข่งจริงอัปเดตสด ${espnMatches.length} คู่ จากฟีดกีฬาโลก ESPN + ราคาตลาดจริง (${fetchedAt})`;
       groundedSlateCache[thaiInfo.dateKey] = {
         matches: espnMatches,
         fetchedAt,
         slateVersion: CURRENT_SLATE_VERSION,
       };
-      realQualifiedPool = espnMatches;
-      currentCorrectScoreTip = buildCorrectScoreTip(selectPrimarySuperGoldenMatch(realQualifiedPool), thaiInfo);
-      currentAccumulator = build3FoldAccumulatorSlip(realQualifiedPool.slice(0, 3), thaiInfo);
-      currentReserves = realQualifiedPool.slice(3);
+      const primaryMatch = selectPrimarySuperGoldenMatch(espnMatches);
+      selectedMatchIdByDateKey[thaiInfo.dateKey] = primaryMatch.id;
+      const syncedTip = buildCorrectScoreTip(primaryMatch, thaiInfo, espnMatches, {
+        source: 'VERIFIED_CATALOG',
+        note: syncNote,
+      });
+      const syncedAcc = build3FoldAccumulatorSlip(espnMatches.slice(0, 3), thaiInfo, syncedTip);
+
+      if (dayOffset === 0) {
+        currentVerificationSource = 'VERIFIED_CATALOG';
+        currentVerificationNote = syncNote;
+        realQualifiedPool = espnMatches;
+        currentCorrectScoreTip = syncedTip;
+        currentAccumulator = syncedAcc;
+        currentReserves = espnMatches.slice(3);
+      }
       savePersistedState();
       await flushKVSave();
 
       res.json({
         success: true,
-        tip: currentCorrectScoreTip,
-        pool: realQualifiedPool,
-        accumulator: currentAccumulator,
-        analysis: currentCorrectScoreTip.summaryThai,
-        message: `ซิงค์ตารางแข่งขันจริง ${espnMatches.length} คู่ พร้อมค่าน้ำตลาดจริงและสร้างบิล 1xBet Bet Builder เรียบร้อย!`,
+        dayOffset,
+        thaiDateInfo: thaiInfo,
+        tip: syncedTip,
+        pool: espnMatches,
+        accumulator: syncedAcc,
+        analysis: syncedTip.summaryThai,
+        message: `ซิงค์ตารางแข่งขันจริง (${thaiInfo.shortThaiDateString}) จำนวน ${espnMatches.length} คู่ พร้อมค่าน้ำตลาดจริงเรียบร้อย!`,
       });
       return;
     }
@@ -5271,7 +5450,7 @@ app.post('/api/football/sync-real-schedule', async (_req, res) => {
   }
 });
 
-// 2.1 Add Custom Real Match Fixture (Direct manual input of tonight's real 1xBet match)
+  // 2.1 Add Custom Real Match Fixture (Direct manual input of tonight's or next-day's real 1xBet match)
 app.post('/api/football/add-custom-match', async (req, res) => {
   const {
     homeTeam,
@@ -5286,11 +5465,15 @@ app.post('/api/football/add-custom-match', async (req, res) => {
     kickOffIso,
     kickOffHourOffset,
     predictedScore,
+    dayOffset: rawDayOffset,
   } = req.body || {};
   if (!homeTeam || !awayTeam) {
     res.status(400).json({ error: 'กรุณาระบุชื่อทีมเหย้าและทีมเยือน' });
     return;
   }
+
+  const dayOffset = parseDayOffset(rawDayOffset);
+  const slate = await resolveSlateForDayOffset(dayOffset, { skipLiveSync: true });
 
   const parsedDecimal = Number(decimalOdds);
   const favOdds = parsedDecimal && parsedDecimal > 1.05 && parsedDecimal < 5 ? parsedDecimal : 1.58;
@@ -5298,12 +5481,12 @@ app.post('/api/football/add-custom-match', async (req, res) => {
   const parsedHdpOdds = hdpOdds1xBet ? Number(hdpOdds1xBet) : undefined;
   const parsedHomexG = Number(homexG) || 2.15;
   const parsedAwayxG = Number(awayxG) || 0.72;
-  const offset = Number(kickOffHourOffset) || 6.5;
+  const offset = Number(kickOffHourOffset) || (dayOffset === 1 ? 30.5 : 6.5);
   const pScore = predictedScore || '2 - 0';
 
   const newMatch = createRealMatch({
     id: `custom-real-${Date.now()}`,
-    league: league || '1xBet คู่แข่งขันจริงวันนี้',
+    league: league || '1xBet คู่แข่งขันจริง',
     leagueFlag: '⚽',
     homeTeam: String(homeTeam).trim(),
     awayTeam: String(awayTeam).trim(),
@@ -5336,28 +5519,40 @@ app.post('/api/football/add-custom-match', async (req, res) => {
   });
 
   // Replace placeholder NEEDS_LIVE_SYNC item if present
-  realQualifiedPool = [
+  const updatedPool = [
     newMatch,
-    ...realQualifiedPool.filter((m) => !m.id.startsWith('needs-live-sync-')),
+    ...slate.pool.filter((m) => !m.id.startsWith('needs-live-sync-')),
   ];
-  currentVerificationSource = 'MANUAL_VERIFIED';
-  currentVerificationNote = `เพิ่มคู่จริงจาก 1xBet: ${homeTeam} พบ ${awayTeam} (${new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })} น.)`;
-  groundedSlateCache[currentThaiDateInfo.dateKey] = {
-    matches: realQualifiedPool,
+  const verNote = `เพิ่มคู่จริงจาก 1xBet: ${homeTeam} พบ ${awayTeam} (${new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })} น.)`;
+  groundedSlateCache[slate.thaiInfo.dateKey] = {
+    matches: updatedPool,
     fetchedAt: new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }) + ' น.',
+    slateVersion: CURRENT_SLATE_VERSION,
   };
-  currentCorrectScoreTip = buildCorrectScoreTip(newMatch);
-  currentAccumulator = build3FoldAccumulatorSlip(realQualifiedPool.slice(0, 3));
-  currentReserves = realQualifiedPool.slice(3);
+  selectedMatchIdByDateKey[slate.thaiInfo.dateKey] = newMatch.id;
+  const updatedTip = buildCorrectScoreTip(newMatch, slate.thaiInfo, updatedPool, {
+    source: 'MANUAL_VERIFIED',
+    note: verNote,
+  });
+  const updatedAcc = build3FoldAccumulatorSlip(updatedPool.slice(0, 3), slate.thaiInfo, updatedTip);
+
+  if (dayOffset === 0) {
+    realQualifiedPool = updatedPool;
+    currentVerificationSource = 'MANUAL_VERIFIED';
+    currentVerificationNote = verNote;
+    currentCorrectScoreTip = updatedTip;
+    currentAccumulator = updatedAcc;
+    currentReserves = updatedPool.slice(3);
+  }
   savePersistedState();
   await flushKVSave();
 
   res.json({
     success: true,
-    tip: currentCorrectScoreTip,
-    pool: realQualifiedPool,
-    accumulator: currentAccumulator,
-    message: `เพิ่มคู่จริง ${homeTeam} พบ ${awayTeam} และสร้างชุด 1xBet Bet Builder สำเร็จ!`,
+    tip: updatedTip,
+    pool: updatedPool,
+    accumulator: updatedAcc,
+    message: `เพิ่มคู่จริง ${homeTeam} พบ ${awayTeam} (${slate.thaiInfo.shortThaiDateString}) และสร้างชุด 1xBet Bet Builder สำเร็จ!`,
   });
 });
 
@@ -5406,16 +5601,18 @@ app.post('/api/football/update-x2-odds', (req, res) => {
 });
 
 // 2.3 Update Live 1xBet Asian Handicap Line & Odds for any match
-app.post('/api/football/update-hdp-odds', (req, res) => {
-  const { matchId, hdpLine1xBet, hdpOdds1xBet } = req.body || {};
+app.post('/api/football/update-hdp-odds', async (req, res) => {
+  const { matchId, hdpLine1xBet, hdpOdds1xBet, dayOffset: rawDayOffset } = req.body || {};
   const parsedOdds = Number(hdpOdds1xBet);
   if (!parsedOdds || parsedOdds < 1.15 || parsedOdds > 4.0) {
     res.status(400).json({ error: 'กรุณาระบุค่าน้ำ 1xBet Handicap จริงให้ถูกต้อง (เช่น 1.188, 1.70, 1.82 หรือ 1.98)' });
     return;
   }
 
-  const targetId = matchId || currentCorrectScoreTip.selectedMatch.id;
-  const targetMatch = realQualifiedPool.find((m) => m.id === targetId);
+  const dayOffset = parseDayOffset(rawDayOffset);
+  const slate = await resolveSlateForDayOffset(dayOffset, { skipLiveSync: true });
+  const targetId = matchId || slate.tip.selectedMatch.id;
+  const targetMatch = slate.pool.find((m) => m.id === targetId);
   if (!targetMatch) {
     res.status(404).json({ error: 'ไม่พบคู่แข่งขันที่ต้องการอัปเดตราคา HDP' });
     return;
@@ -5448,14 +5645,22 @@ app.post('/api/football/update-hdp-odds', (req, res) => {
     targetMatch.oneXBetVerified.verificationNote = `อัปเดตราคา 1xBet HDP ล่าสุด: ต่อ ${hdpMetrics.handicapLine} @${hdpMetrics.handicapOdds.toFixed(2)} (คุ้มทุน ${hdpMetrics.hdpBreakEvenWinRate}% · Edge +${hdpMetrics.hdpEdgePercent}%)`;
   }
 
-  currentCorrectScoreTip = buildCorrectScoreTip(targetMatch);
-  currentAccumulator.correctScoreTip = currentCorrectScoreTip;
+  selectedMatchIdByDateKey[slate.thaiInfo.dateKey] = targetMatch.id;
+  const updatedTip = buildCorrectScoreTip(targetMatch, slate.thaiInfo, slate.pool, {
+    source: slate.verificationSource,
+    note: slate.verificationNote,
+  });
+  const updatedAcc = build3FoldAccumulatorSlip(slate.pool.slice(0, 3), slate.thaiInfo, updatedTip);
+  if (dayOffset === 0) {
+    currentCorrectScoreTip = updatedTip;
+    currentAccumulator = updatedAcc;
+  }
 
   res.json({
     success: true,
-    tip: currentCorrectScoreTip,
-    pool: realQualifiedPool,
-    accumulator: currentAccumulator,
+    tip: updatedTip,
+    pool: slate.pool,
+    accumulator: updatedAcc,
     message: `อัปเดต 1xBet HDP ต่อ ${hdpMetrics.handicapLine} @${hdpMetrics.handicapOdds.toFixed(2)} สำเร็จ! (คุ้มทุน ${hdpMetrics.hdpBreakEvenWinRate}% vs โอกาสเข้า ${hdpMetrics.handicapProb}% · Edge +${hdpMetrics.hdpEdgePercent}%)`,
   });
 });
@@ -5650,15 +5855,20 @@ app.post('/api/facebook/reset-status', (_req, res) => {
   res.json({ success: true, tip: currentCorrectScoreTip, accumulator: currentAccumulator });
 });
 
-// 8. Telegram Bot Daily Scheduled Thai Time Notification Routes
-app.get('/api/telegram/config', (_req, res) => {
+// 8. Telegram Bot Daily Scheduled Thai Time Notification Routes (supports ?dayOffset=0|1)
+app.get('/api/telegram/config', async (req, res) => {
+  const dayOffset = parseDayOffset(req.query.dayOffset);
+  const slate = await resolveSlateForDayOffset(dayOffset);
   res.json({
     success: true,
+    dayOffset: slate.dayOffset,
     config: telegramConfig,
     logs: telegramLogs,
     diagnostics: buildTelegramDiagnostics(),
-    messagePreview: stripTelegramHtmlForPreview(formatTelegramGoldenMatchMessage(currentCorrectScoreTip)),
-    currentThaiDate: currentThaiDateInfo,
+    messagePreview: stripTelegramHtmlForPreview(
+      formatTelegramGoldenMatchMessage(slate.tip, { isAdvanceNextDay: dayOffset === 1 })
+    ),
+    currentThaiDate: slate.thaiInfo,
   });
 });
 
@@ -5746,11 +5956,28 @@ app.all('/api/telegram/diagnose', async (_req, res) => {
   });
 });
 
-app.post('/api/telegram/send-now', async (_req, res) => {
-  const result = await sendTelegramGoldenNotification('MANUAL_TEST');
+app.post('/api/telegram/send-now', async (req, res) => {
+  const dayOffset = parseDayOffset(req.body?.dayOffset ?? req.query.dayOffset);
+  const slate = await resolveSlateForDayOffset(dayOffset);
+  if (dayOffset === 1 && slate.verificationSource === 'NEEDS_LIVE_SYNC') {
+    res.status(400).json({
+      success: false,
+      dayOffset,
+      thaiDateInfo: slate.thaiInfo,
+      message: `ยังไม่พบโปรแกรมแข่งจริงของวันถัดไป (${slate.thaiInfo.fullThaiDateString}) ในฟีดกีฬาโลก จึงยังไม่ส่งโพยเปล่าเข้า Telegram`,
+    });
+    return;
+  }
+  const result = await sendTelegramGoldenNotification('MANUAL_TEST', {
+    tip: slate.tip,
+    thaiInfo: slate.thaiInfo,
+    isAdvanceNextDay: dayOffset === 1,
+  });
   await flushKVSave();
   res.json({
     success: result.ok,
+    dayOffset,
+    thaiDateInfo: slate.thaiInfo,
     log: result.log,
     config: telegramConfig,
     logs: telegramLogs,
@@ -6047,8 +6274,8 @@ app.post('/api/football/simulate-today-results', (_req, res) => {
   });
 });
 
-// 12. POST Auto-advance next day and schedule Facebook post 6 hours before kickoff
-app.post('/api/football/auto-advance-next-day', (_req, res) => {
+// 12. POST Auto-advance next day (+1 day) and load tomorrow's real fixtures
+app.post('/api/football/auto-advance-next-day', async (_req, res) => {
   // Archive finished matches from yesterday (11 ต.ค.)
   const oct11Matches = realMatchRecords.filter((r) => r.date === '11 ต.ค.');
   oct11Matches.forEach((m) => {
@@ -6067,18 +6294,20 @@ app.post('/api/football/auto-advance-next-day', (_req, res) => {
     }
   });
 
-  // Re-generate fresh next-day 3-fold accumulator & correct score tip via perpetual engine
-  ensureDailyCycleSynchronized(true);
+  // Load real fixtures & 1xBet Bet Constructor slip for tomorrow (dayOffset = 1)
+  const nextSlate = await resolveSlateForDayOffset(1, { forceRefresh: false });
 
   const stats = calculateRealWinStats(realMatchRecords);
   res.json({
     success: true,
-    accumulator: currentAccumulator,
-    tip: currentCorrectScoreTip,
-    pool: realQualifiedPool,
+    dayOffset: 1,
+    thaiDateInfo: nextSlate.thaiInfo,
+    accumulator: nextSlate.accumulator,
+    tip: nextSlate.tip,
+    pool: nextSlate.pool,
     records: realMatchRecords,
     stats,
-    message: 'ระบบทำนายผลวันถัดไปอัตโนมัติสำเร็จ! ตั้งเวลาโพสต์ Facebook ล่วงหน้า 6 ชม. ก่อนคู่แรกเตะเรียบร้อย',
+    message: `โหลดตารางแข่งจริงวันถัดไป (${nextSlate.thaiInfo.fullThaiDateString}) สำเร็จ! (${nextSlate.pool.filter((m) => !m.id.startsWith('needs-live-sync-')).length} คู่)`,
   });
 });
 
