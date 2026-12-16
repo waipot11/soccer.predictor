@@ -447,13 +447,15 @@ export interface TelegramNotificationConfig {
   lastBlockedAlertDateKey?: string;
   lastBlockedReason?: string;
   lastErrorDetail?: string;
+  lastReminderDateKey?: string;
+  lastReminderAt?: string;
 }
 
 export interface TelegramNotificationLog {
   id: string;
   timestamp: string;
   dateKey: string;
-  triggerType: 'DAILY_0630_CRON' | 'MANUAL_TEST' | 'UPTIMEROBOT_CRON';
+  triggerType: 'DAILY_0630_CRON' | 'MANUAL_TEST' | 'UPTIMEROBOT_CRON' | 'TOTO_REMINDER_1H';
   status: 'SUCCESS' | 'SIMULATED' | 'FAILED';
   chatId: string;
   matchTitle: string;

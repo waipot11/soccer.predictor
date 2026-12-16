@@ -112,15 +112,17 @@ export default function App() {
     }
   };
 
-  const handleQuickSendTelegramFromBanner = async () => {
+  const handleQuickSendTelegramFromBanner = async (): Promise<boolean> => {
     try {
       setIsSendingTelegramBanner(true);
       const res = await fetch('/api/telegram/send-now', { method: 'POST' });
       const data = await res.json();
       if (data.diagnostics) setTelegramDiagnostics(data.diagnostics);
-      showToast(data.message || (data.success ? 'ส่งบิลเข้า Telegram สำเร็จ!' : 'ส่งไม่สำเร็จ'), data.success ? 'success' : 'error');
+      showToast(data.message || (data.success ? 'ส่งโพยเข้า Telegram สำเร็จ!' : 'ส่งไม่สำเร็จ'), data.success ? 'success' : 'error');
+      return Boolean(data.success);
     } catch {
       showToast('เกิดข้อผิดพลาดในการเชื่อมต่อ Telegram API', 'error');
+      return false;
     } finally {
       setIsSendingTelegramBanner(false);
     }
@@ -740,6 +742,8 @@ export default function App() {
             onUpdateHdpOdds={handleUpdateHdpOdds}
             onCalculateBetBuilder={handleCalculateBetBuilder}
             onCalculateBetConstructor={handleCalculateBetConstructor}
+            onSendToTelegram={handleQuickSendTelegramFromBanner}
+            isSendingTelegram={isSendingTelegramBanner}
             onNavigateToFacebook={() => {
               setActiveTab('facebook');
               window.scrollTo({ top: 0, behavior: 'smooth' });

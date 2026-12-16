@@ -19,6 +19,7 @@ import {
   Save,
   Swords,
   RotateCcw,
+  Send,
 } from 'lucide-react';
 import {
   AccumulatorTicket,
@@ -71,6 +72,8 @@ interface BetBuilderWorkspaceProps {
     presetKey?: BetConstructorPresetKey,
     saveAsActive?: boolean
   ) => Promise<BetConstructorEvaluation | null>;
+  onSendToTelegram: () => Promise<boolean | void>;
+  isSendingTelegram: boolean;
   onNavigateToFacebook: () => void;
   onNavigateToLive: () => void;
   onNavigateToPerformance: () => void;
@@ -149,6 +152,8 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
   onUpdateHdpOdds,
   onCalculateBetBuilder,
   onCalculateBetConstructor,
+  onSendToTelegram,
+  isSendingTelegram,
   onNavigateToFacebook,
   onNavigateToLive,
   onNavigateToPerformance,
@@ -354,6 +359,22 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
       setWorkingConstructor(saved);
     }
     setIsSavingConstructor(false);
+  };
+
+  const handleSendConstructorToTelegram = async () => {
+    if (!workingConstructor || !workingConstructor.isValid) return;
+    if (isConstructorDirty) {
+      await handleSaveConstructorSlip();
+    }
+    await onSendToTelegram();
+  };
+
+  const handleSendSameGameToTelegram = async () => {
+    if (!activeMatch || !workingSlip || !workingSlip.isValid) return;
+    if (isDirtyVsServer) {
+      await handleSaveAsActiveSlip();
+    }
+    await onSendToTelegram();
   };
 
   const handleCopyConstructorSlip = () => {
@@ -1508,6 +1529,15 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
                   </button>
 
                   <button
+                    onClick={handleSendConstructorToTelegram}
+                    disabled={isSendingTelegram || isSavingConstructor || !workingConstructor?.isValid}
+                    className="w-full py-2.5 px-4 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-xs transition-colors cursor-pointer flex items-center justify-center gap-2 disabled:opacity-45"
+                  >
+                    <Send className={`w-4 h-4 ${isSendingTelegram ? 'opacity-70' : ''}`} />
+                    <span>{isSendingTelegram ? 'กำลังส่งโพยเข้า Telegram...' : 'ส่งโพยเข้า Telegram'}</span>
+                  </button>
+
+                  <button
                     onClick={handleCopyConstructorSlip}
                     disabled={!workingConstructor?.isValid}
                     className="w-full py-2 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold text-xs transition-colors cursor-pointer flex items-center justify-center gap-2 disabled:opacity-45"
@@ -1741,6 +1771,15 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
                         ? 'บันทึกบิลนี้เป็นโพยหลัก (Sync Telegram 06:30 / FB)'
                         : 'บันทึกบิลเป็นโพยหลักประจำวันแล้ว ✓'}
                     </span>
+                  </button>
+
+                  <button
+                    onClick={handleSendSameGameToTelegram}
+                    disabled={isSendingTelegram || isSavingSlip || !workingSlip?.isValid}
+                    className="w-full py-2.5 px-4 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-xs transition-colors cursor-pointer flex items-center justify-center gap-2 disabled:opacity-45"
+                  >
+                    <Send className={`w-4 h-4 ${isSendingTelegram ? 'opacity-70' : ''}`} />
+                    <span>{isSendingTelegram ? 'กำลังส่งโพยเข้า Telegram...' : 'ส่งโพยเข้า Telegram'}</span>
                   </button>
 
                   <button

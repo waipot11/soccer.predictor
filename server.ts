@@ -415,13 +415,15 @@ interface TelegramNotificationConfig {
   lastBlockedAlertDateKey?: string;
   lastBlockedReason?: string;
   lastErrorDetail?: string;
+  lastReminderDateKey?: string;
+  lastReminderAt?: string;
 }
 
 interface TelegramNotificationLog {
   id: string;
   timestamp: string;
   dateKey: string;
-  triggerType: 'DAILY_0630_CRON' | 'MANUAL_TEST' | 'UPTIMEROBOT_CRON';
+  triggerType: 'DAILY_0630_CRON' | 'MANUAL_TEST' | 'UPTIMEROBOT_CRON' | 'TOTO_REMINDER_1H';
   status: 'SUCCESS' | 'SIMULATED' | 'FAILED';
   chatId: string;
   matchTitle: string;
@@ -442,6 +444,8 @@ let telegramConfig: TelegramNotificationConfig = {
   lastBlockedAlertDateKey: '',
   lastBlockedReason: '',
   lastErrorDetail: '',
+  lastReminderDateKey: '',
+  lastReminderAt: '',
 };
 
 let telegramLogs: TelegramNotificationLog[] = [];
@@ -2641,25 +2645,25 @@ const ESPN_SOCCER_LEAGUES: Array<{ slug: string; name: string; flag: string; pri
   { slug: 'ita.1', name: 'Serie A', flag: '🇮🇹', priority: 9 },
   { slug: 'ger.1', name: 'Bundesliga', flag: '🇩🇪', priority: 9 },
   { slug: 'fra.1', name: 'Ligue 1', flag: '🇫🇷', priority: 9 },
+  { slug: 'eng.league_cup', name: 'EFL Cup', flag: '🏴󠁧󠁢󠁥󠁮󠁧󠁿', priority: 9 },
+  { slug: 'eng.fa', name: 'FA Cup', flag: '🏴󠁧󠁢󠁥󠁮󠁧󠁿', priority: 9 },
+  { slug: 'ita.coppa_italia', name: 'Coppa Italia', flag: '🇮🇹', priority: 9 },
+  { slug: 'esp.copa_del_rey', name: 'Copa del Rey', flag: '🇪🇸', priority: 9 },
+  { slug: 'ger.dfb_pokal', name: 'DFB Pokal', flag: '🇩🇪', priority: 8 },
+  { slug: 'fra.coupe_de_france', name: 'Coupe de France', flag: '🇫🇷', priority: 8 },
   { slug: 'uefa.europa', name: 'UEFA Europa League', flag: '🏆', priority: 8 },
   { slug: 'uefa.europa.conf', name: 'UEFA Conference League', flag: '🏆', priority: 8 },
-  { slug: 'uefa.wchampions', name: "UEFA Women's Champions League", flag: '🏆', priority: 8 },
   { slug: 'ned.1', name: 'Eredivisie', flag: '🇳🇱', priority: 7 },
   { slug: 'por.1', name: 'Primeira Liga', flag: '🇵🇹', priority: 7 },
   { slug: 'tur.1', name: 'Süper Lig', flag: '🇹🇷', priority: 7 },
-  { slug: 'ksa.1', name: 'Saudi Pro League', flag: '🇸🇦', priority: 7 },
+  { slug: 'ksa.1', name: 'Saudi Pro League', flag: '🇸🇦', priority: 6 },
   { slug: 'eng.2', name: 'EFL Championship', flag: '🏴󠁧󠁢󠁥󠁮󠁧󠁿', priority: 6 },
   { slug: 'ita.2', name: 'Serie B', flag: '🇮🇹', priority: 6 },
   { slug: 'esp.2', name: 'LaLiga 2', flag: '🇪🇸', priority: 6 },
   { slug: 'bel.1', name: 'Belgian Pro League', flag: '🇧🇪', priority: 6 },
   { slug: 'sco.1', name: 'Scottish Premiership', flag: '🏴󠁧󠁢󠁳󠁣󠁴󠁿', priority: 6 },
   { slug: 'aus.1', name: 'A-League', flag: '🇦🇺', priority: 5 },
-  { slug: 'eng.league_cup', name: 'EFL Cup', flag: '🏴󠁧󠁢󠁥󠁮󠁧󠁿', priority: 5 },
-  { slug: 'eng.fa', name: 'FA Cup', flag: '🏴󠁧󠁢󠁥󠁮󠁧󠁿', priority: 6 },
-  { slug: 'ita.coppa_italia', name: 'Coppa Italia', flag: '🇮🇹', priority: 5 },
-  { slug: 'esp.copa_del_rey', name: 'Copa del Rey', flag: '🇪🇸', priority: 5 },
-  { slug: 'ger.dfb_pokal', name: 'DFB Pokal', flag: '🇩🇪', priority: 5 },
-  { slug: 'fra.coupe_de_france', name: 'Coupe de France', flag: '🇫🇷', priority: 5 },
+  { slug: 'uefa.wchampions', name: "UEFA Women's Champions League", flag: '🏆', priority: 2 },
 ];
 
 function americanOddsToDecimal(val: string | number | undefined): number | undefined {
@@ -2838,7 +2842,15 @@ async function fetchRealFixturesFromPublicFeeds(thaiInfo: ThaiDateInfo): Promise
   }
 
   candidates.sort((a, b) => b.score - a.score);
-  return candidates.slice(0, 12).map((c) => c.fixture);
+  const mensCandidates = candidates.filter((c) => !c.fixture.id.startsWith('espn-uefa.wchampions-'));
+  const prioritized = mensCandidates.length >= 4 ? mensCandidates : candidates;
+  return prioritized.slice(0, 14).map((c) => c.fixture);
+}
+
+function isSlateWomenHeavy(matches: MatchFixture[]): boolean {
+  if (!Array.isArray(matches) || matches.length === 0) return false;
+  const womenCount = matches.filter((m) => m.id?.startsWith('espn-uefa.wchampions-')).length;
+  return womenCount > matches.length / 2;
 }
 
 const inFlightLiveSyncPromises: Record<string, Promise<MatchFixture[] | null> | undefined> = {};
@@ -2848,8 +2860,9 @@ async function ensureRealFixturesLoadedForDate(
   options: { forceRefresh?: boolean } = {}
 ): Promise<MatchFixture[] | null> {
   const { dateKey } = thaiInfo;
-  if (!options.forceRefresh && groundedSlateCache[dateKey]?.matches?.length > 0) {
-    return groundedSlateCache[dateKey].matches;
+  const cached = groundedSlateCache[dateKey]?.matches;
+  if (!options.forceRefresh && cached && cached.length > 0 && !isSlateWomenHeavy(cached)) {
+    return cached;
   }
   const existingJob = inFlightLiveSyncPromises[dateKey];
   if (!options.forceRefresh && existingJob) {
@@ -4074,50 +4087,162 @@ function autoRolloverIfExpired(): boolean {
   return ensureDailyCycleSynchronized(false);
 }
 
-// --- TELEGRAM BOT 06:30 AM THAI TIME DAILY 1xBET BET CONSTRUCTOR + BET BUILDER ENGINE ---
+// --- TELEGRAM BOT HTML SAFETY & FORMATTING ENGINE ---
+function escapeTelegramHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function stripTelegramHtmlForPreview(htmlText: string): string {
+  return String(htmlText || '')
+    .replace(/<\/?(?:b|i|u|s|code|pre|a)(?:\s+[^>]*)?>/gi, '')
+    .replace(/&quot;/g, '"')
+    .replace(/&gt;/g, '>')
+    .replace(/&lt;/g, '<')
+    .replace(/&amp;/g, '&');
+}
+
+function getEarliestActiveSlipKickoffIso(tip: CorrectScoreTip): string {
+  const bc = tip.betConstructor;
+  if (bc && bc.isValid) {
+    const times = [...bc.team1, ...bc.team2]
+      .map((t) => new Date(t.kickOffTime).getTime())
+      .filter((ms) => Number.isFinite(ms) && ms > 0);
+    if (times.length > 0) {
+      return new Date(Math.min(...times)).toISOString();
+    }
+  }
+  return tip.selectedMatch.kickOffTime;
+}
+
 function formatTelegramGoldenMatchMessage(tip: CorrectScoreTip): string {
   const m = tip.selectedMatch;
   const bc = tip.betConstructor;
   const slip = tip.betBuilderSlip || m.activeBetBuilder;
+  const earliestIso = getEarliestActiveSlipKickoffIso(tip);
+  const cutoffClockThai = new Date(earliestIso).toLocaleTimeString('th-TH', {
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: 'Asia/Bangkok',
+  });
   const lines: string[] = [];
 
-  lines.push(`🧩 <b>[KickAI · 1xBet ตัวสร้างเดิมพัน (Bet Constructor) · 06:30 น.]</b>`);
-  lines.push(`📅 ${tip.todayDayLabel || tip.date}`);
+  lines.push(`🧩 <b>[KickAI · 1xBet ตัวสร้างเดิมพัน (Bet Constructor)]</b>`);
+  lines.push(`📅 <b>รอบวัน:</b> ${escapeTelegramHtml(tip.todayDayLabel || tip.date)}`);
+  lines.push(`⏰ <b>ปิดรับคู่แรก:</b> ${escapeTelegramHtml(cutoffClockThai)} น. (เวลาไทย)`);
   lines.push(`━━━━━━━━━━━━━━━━━━━━`);
 
   if (bc && bc.isValid) {
-    lines.push(`🏟️ <b>วิธีจัดคู่บนเมนู "ตัวสร้างเดิมพัน" 1xBet (${bc.presetLabelThai}):</b>`);
-    lines.push(`🔵 <b>กด "เพิ่มไปยังทีม" ฝั่ง 1:</b>`);
+    lines.push(`🏟️ <b>วิธีจัดคู่ "ตัวสร้างเดิมพัน" (${escapeTelegramHtml(bc.presetLabelThai)}):</b>`);
+    lines.push(`🔵 <b>กด "เพิ่มไปยังทีม" ฝั่ง 1 (ทีม 1):</b>`);
     bc.team1.forEach((t, idx) => {
-      lines.push(`   ${idx + 1}. <b>${t.teamName}</b> (คู่ vs ${t.opponentName} · xG ${t.expectedGoals.toFixed(2)})`);
+      const tKick = new Date(t.kickOffTime).toLocaleTimeString('th-TH', {
+        hour: '2-digit',
+        minute: '2-digit',
+        timeZone: 'Asia/Bangkok',
+      });
+      lines.push(
+        `  ${idx + 1}. <b>${escapeTelegramHtml(t.teamName)}</b> (คู่ vs ${escapeTelegramHtml(
+          t.opponentName
+        )} · ${escapeTelegramHtml(tKick)} น. · xG ${t.expectedGoals.toFixed(2)})`
+      );
     });
-    lines.push(`🔴 <b>กด "เพิ่มไปยังทีม" ฝั่ง 2:</b>`);
+    lines.push(`🔴 <b>กด "เพิ่มไปยังทีม" ฝั่ง 2 (ทีม 2):</b>`);
     bc.team2.forEach((t, idx) => {
-      lines.push(`   ${idx + 1}. <b>${t.teamName}</b> (คู่ vs ${t.opponentName} · xG ${t.expectedGoals.toFixed(2)})`);
+      const tKick = new Date(t.kickOffTime).toLocaleTimeString('th-TH', {
+        hour: '2-digit',
+        minute: '2-digit',
+        timeZone: 'Asia/Bangkok',
+      });
+      lines.push(
+        `  ${idx + 1}. <b>${escapeTelegramHtml(t.teamName)}</b> (คู่ vs ${escapeTelegramHtml(
+          t.opponentName
+        )} · ${escapeTelegramHtml(tKick)} น. · xG ${t.expectedGoals.toFixed(2)})`
+      );
     });
     lines.push(`━━━━━━━━━━━━━━━━━━━━`);
-    lines.push(`⚡ <b>ผลรวม xG ฝั่ง 1 vs ฝั่ง 2:</b> ${bc.team1TotalXg.toFixed(2)} vs ${bc.team2TotalXg.toFixed(2)} (สกอร์คาด ${bc.expectedVirtualScore})`);
-    lines.push(`🎯 <b>ตลาดแนะนำ: ${bc.primaryMarket.labelThai}</b>`);
-    lines.push(`💰 <b>ราคาประเมิน: @${bc.primaryMarket.odds.toFixed(2)}</b> | โอกาสชนะปัวซอง: <b>${bc.primaryMarket.probability}%</b> (คุ้มทุน ${bc.primaryMarket.breakEvenRate}%)`);
-    lines.push(`🛡️ ฉันทามติ 100 สถาบัน: <b>${bc.consensusRate}% (&gt;98.0% ผ่านเกณฑ์)</b>`);
+    lines.push(
+      `📊 <b>ผลรวม xG:</b> ทีม 1 (${bc.team1TotalXg.toFixed(2)}) vs ทีม 2 (${bc.team2TotalXg.toFixed(
+        2
+      )}) · คาดสกอร์ <code>${escapeTelegramHtml(bc.expectedVirtualScore)}</code>`
+    );
+    lines.push(`🎯 <b>เลือกแทงตลาด:</b> <u>${escapeTelegramHtml(bc.primaryMarket.labelThai)}</u>`);
+    lines.push(
+      `💰 <b>ราคาประเมิน:</b> <b>@${bc.primaryMarket.odds.toFixed(2)}</b> | โอกาสเข้า <b>${
+        bc.primaryMarket.probability
+      }%</b> (คุ้มทุน ${bc.primaryMarket.breakEvenRate}%)`
+    );
+    lines.push(`🛡️ <b>ฉันทามติ 100 สถาบัน:</b> ${bc.consensusRate}% (&gt;98.0% ผ่านเกณฑ์)`);
   } else {
-    const kickOffThai = new Date(m.kickOffTime).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
-    lines.push(`⚽ <b>คู่เอกประจำวัน:</b> [${m.league}]`);
-    lines.push(`🏟️ <b>${m.homeTeam}</b> พบ <b>${m.awayTeam}</b>`);
-    lines.push(`🛡️ ตัวกรอง Consensus: <b>${m.consensusAgreementRate}% (&gt;98.0% ผ่านเกณฑ์)</b> | เตะ ${kickOffThai} น.`);
+    const kickOffThai = new Date(m.kickOffTime).toLocaleTimeString('th-TH', {
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZone: 'Asia/Bangkok',
+    });
+    lines.push(`⚽ <b>คู่เอกประจำวัน:</b> [${escapeTelegramHtml(m.league)}]`);
+    lines.push(`🏟️ <b>${escapeTelegramHtml(m.homeTeam)}</b> พบ <b>${escapeTelegramHtml(m.awayTeam)}</b>`);
+    lines.push(
+      `🛡️ <b>Consensus:</b> ${m.consensusAgreementRate}% (&gt;98.0% ผ่านเกณฑ์) | เตะ ${escapeTelegramHtml(
+        kickOffThai
+      )} น.`
+    );
     if (slip && slip.selectedLegs.length >= 2) {
       lines.push(`━━━━━━━━━━━━━━━━━━━━`);
-      lines.push(`🧱 <b>ชุดบิล 1xBet: ${slip.presetLabelThai}</b>`);
+      lines.push(`🧱 <b>ชุดบิล 1xBet: ${escapeTelegramHtml(slip.presetLabelThai)}</b>`);
       slip.selectedLegs.forEach((leg, idx) => {
-        lines.push(`  ${idx + 1}) <b>${leg.labelThai}</b> — <b>@${leg.odds.toFixed(2)}</b>`);
+        lines.push(`  ${idx + 1}) <b>${escapeTelegramHtml(leg.labelThai)}</b> — <b>@${leg.odds.toFixed(2)}</b>`);
       });
       lines.push(`💰 <b>ราคารวม: @${slip.combinedOdds.toFixed(2)}</b> (โอกาสเข้า ${slip.estimatedHitProb}%)`);
     }
   }
 
   lines.push(`━━━━━━━━━━━━━━━━━━━━`);
-  lines.push(`☁️ Server: Vercel Serverless + Cron (06:00 / 06:30 น.) | รหัสซีล: ${m.superGoldenSealNumber}`);
+  lines.push(
+    `☁️ Vercel Serverless + Cron (06:00 / 06:30 น.) | ซีล: <code>${escapeTelegramHtml(
+      m.superGoldenSealNumber
+    )}</code>`
+  );
 
+  return lines.join('\n');
+}
+
+function formatTelegramPreCloseReminderMessage(
+  tip: CorrectScoreTip,
+  minutesRemaining: number,
+  cutoffClockThai: string
+): string {
+  const bc = tip.betConstructor;
+  const m = tip.selectedMatch;
+  const lines: string[] = [];
+
+  lines.push(`⏰ <b>[ย้ำเตือนก่อนปิดรับแทง ~${Math.max(1, minutesRemaining)} นาที!]</b>`);
+  lines.push(`📅 <b>รอบวัน:</b> ${escapeTelegramHtml(tip.todayDayLabel || tip.date)}`);
+  lines.push(`🕒 <b>เวลาคิกออฟคู่แรก (ปิดรับ):</b> ${escapeTelegramHtml(cutoffClockThai)} น.`);
+  lines.push(`━━━━━━━━━━━━━━━━━━━━`);
+
+  if (bc && bc.isValid) {
+    lines.push(`🏟️ <b>โพยตัวสร้างเดิมพันที่บันทึกไว้:</b>`);
+    lines.push(
+      `🔵 <b>ทีม 1:</b> ${bc.team1.map((t) => escapeTelegramHtml(t.teamName)).join(' + ')}`
+    );
+    lines.push(
+      `🔴 <b>ทีม 2:</b> ${bc.team2.map((t) => escapeTelegramHtml(t.teamName)).join(' + ')}`
+    );
+    lines.push(
+      `🎯 <b>ตลาดที่เลือก:</b> ${escapeTelegramHtml(bc.primaryMarket.labelThai)} (<b>@${bc.primaryMarket.odds.toFixed(
+        2
+      )}</b> · เข้า ${bc.primaryMarket.probability}%)`
+    );
+  } else {
+    lines.push(`⚽ <b>โพยที่บันทึกไว้:</b> ${escapeTelegramHtml(m.homeTeam)} vs ${escapeTelegramHtml(m.awayTeam)}`);
+    lines.push(`🎯 <b>แนะนำ:</b> ${escapeTelegramHtml(m.recommendedPick)}`);
+  }
+
+  lines.push(`━━━━━━━━━━━━━━━━━━━━`);
+  lines.push(`✅ เช็กโพยในแอป 1xBet ให้เรียบร้อยก่อนเวลา <b>${escapeTelegramHtml(cutoffClockThai)} น.</b>`);
   return lines.join('\n');
 }
 
@@ -4277,7 +4402,7 @@ async function sendTelegramPlainWarning(messageText: string): Promise<void> {
       await fetch(telegramConfig.customWebhookUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ event: 'TELEGRAM_SYSTEM_WARNING', message: messageText.replace(/<\/?b>/g, '') }),
+        body: JSON.stringify({ event: 'TELEGRAM_SYSTEM_WARNING', message: stripTelegramHtmlForPreview(messageText) }),
       });
     }
   } catch (err) {
@@ -4329,7 +4454,7 @@ async function sendTelegramGoldenNotification(
           event: 'TELEGRAM_GOLDEN_X2_0630',
           dateKey: currentThaiDateInfo.dateKey,
           matchTitle,
-          message: textMsg.replace(/<\/?b>/g, ''),
+          message: stripTelegramHtmlForPreview(textMsg),
         }),
       });
       status = hookRes.ok ? 'SUCCESS' : 'FAILED';
@@ -4348,7 +4473,7 @@ async function sendTelegramGoldenNotification(
     status,
     chatId: targetDisplay,
     matchTitle,
-    messagePreview: textMsg.replace(/<\/?b>/g, ''),
+    messagePreview: stripTelegramHtmlForPreview(textMsg),
     apiResponseMsg,
   };
 
@@ -4617,10 +4742,12 @@ if (!IS_VERCEL) {
 // 1. Get current Super Golden Tip, Qualified Real Pool, accumulator, and Telegram diagnostics
 app.get('/api/football/today', async (_req, res) => {
   autoRolloverIfExpired();
-  // If today's date isn't in static catalog or cache yet, await live official fixture fetch (bounded 6.5s) so UI never gets stuck on NEEDS_LIVE_SYNC!
-  if (currentVerificationSource === 'NEEDS_LIVE_SYNC') {
+  // If today's date isn't loaded OR was populated with an old Women's-CL-heavy cache, refresh live official fixtures!
+  if (currentVerificationSource === 'NEEDS_LIVE_SYNC' || isSlateWomenHeavy(realQualifiedPool)) {
     await Promise.race([
-      ensureRealFixturesLoadedForDate(currentThaiDateInfo).catch(() => null),
+      ensureRealFixturesLoadedForDate(currentThaiDateInfo, { forceRefresh: isSlateWomenHeavy(realQualifiedPool) }).catch(
+        () => null
+      ),
       new Promise<null>((resolve) => setTimeout(() => resolve(null), 6500)),
     ]);
   }
@@ -5425,7 +5552,7 @@ app.get('/api/telegram/config', (_req, res) => {
     config: telegramConfig,
     logs: telegramLogs,
     diagnostics: buildTelegramDiagnostics(),
-    messagePreview: formatTelegramGoldenMatchMessage(currentCorrectScoreTip).replace(/<\/?b>/g, ''),
+    messagePreview: stripTelegramHtmlForPreview(formatTelegramGoldenMatchMessage(currentCorrectScoreTip)),
     currentThaiDate: currentThaiDateInfo,
   });
 });
@@ -5457,7 +5584,7 @@ app.post('/api/telegram/config', async (req, res) => {
     logs: telegramLogs,
     diagnostics: buildTelegramDiagnostics(),
     catchUp,
-    messagePreview: formatTelegramGoldenMatchMessage(currentCorrectScoreTip).replace(/<\/?b>/g, ''),
+    messagePreview: stripTelegramHtmlForPreview(formatTelegramGoldenMatchMessage(currentCorrectScoreTip)),
     message: catchUp?.sentReal
       ? `บันทึกการตั้งค่า Telegram รอบ ${telegramConfig.sendTimeThai} น. และส่งโพยรอบวันนี้เข้า Telegram จริงแล้ว!`
       : `บันทึกการตั้งค่าแจ้งเตือน Telegram รอบ ${telegramConfig.sendTimeThai} น. สำเร็จ`,
@@ -5913,6 +6040,186 @@ app.all(['/api/health', '/api/cron', '/api/cron-check'], async (req, res) => {
       renderAlwaysOnSupported: true,
     },
     message: 'KickAI Vercel Cron & API Worker is alive (06:00 Daily Rollover + 06:30 Telegram Alert).',
+  });
+});
+
+// 14.5 Vercel Cron Pre-Close 1-Hour Reminder Endpoint (/api/cron/toto-reminder)
+app.all('/api/cron/toto-reminder', async (req, res) => {
+  const cronSecret = process.env.CRON_SECRET?.trim();
+  if (cronSecret) {
+    const authHeader = String(req.headers.authorization || '');
+    if (authHeader !== `Bearer ${cronSecret}`) {
+      res.status(401).json({ success: false, error: 'UNAUTHORIZED_CRON_SECRET' });
+      return;
+    }
+  }
+
+  ensureDailyCycleSynchronized(false);
+  if (currentVerificationSource === 'NEEDS_LIVE_SYNC' || isSlateWomenHeavy(realQualifiedPool)) {
+    await Promise.race([
+      ensureRealFixturesLoadedForDate(currentThaiDateInfo, { forceRefresh: isSlateWomenHeavy(realQualifiedPool) }).catch(
+        () => null
+      ),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000)),
+    ]);
+  }
+
+  const forceTrigger = req.query.force === '1' || req.query.test === '1';
+  const hasSavedConstructor = Boolean(savedBetConstructorCache[currentThaiDateInfo.dateKey]);
+  const hasActiveValidSlip =
+    currentVerificationSource !== 'NEEDS_LIVE_SYNC' &&
+    Boolean(
+      (currentCorrectScoreTip?.betConstructor && currentCorrectScoreTip.betConstructor.isValid) ||
+        (currentCorrectScoreTip?.betBuilderSlip && currentCorrectScoreTip.betBuilderSlip.isValid)
+    );
+
+  const earliestIso = getEarliestActiveSlipKickoffIso(currentCorrectScoreTip);
+  const earliestMs = new Date(earliestIso).getTime();
+  const minutesUntilCutoff = Number.isFinite(earliestMs) ? Math.round((earliestMs - Date.now()) / 60000) : -1;
+  const cutoffClockThai = Number.isFinite(earliestMs)
+    ? new Date(earliestMs).toLocaleTimeString('th-TH', {
+        hour: '2-digit',
+        minute: '2-digit',
+        timeZone: 'Asia/Bangkok',
+      })
+    : '--:--';
+
+  if (!hasActiveValidSlip) {
+    res.json({
+      success: true,
+      reminded: false,
+      code: 'NO_ACTIVE_SLIP',
+      hasSavedConstructor,
+      dateKey: currentThaiDateInfo.dateKey,
+      message: 'ยังไม่พบโพยที่บันทึกไว้สำหรับรอบวันนี้ (NEEDS_LIVE_SYNC) จึงยังไม่ส่งแจ้งเตือนย้ำ',
+    });
+    return;
+  }
+
+  const alreadyRemindedToday = telegramConfig.lastReminderDateKey === currentThaiDateInfo.dateKey;
+  if (alreadyRemindedToday && !forceTrigger) {
+    res.json({
+      success: true,
+      reminded: false,
+      code: 'ALREADY_REMINDED_TODAY',
+      hasSavedConstructor,
+      dateKey: currentThaiDateInfo.dateKey,
+      minutesUntilCutoff,
+      earliestKickOffThai: `${cutoffClockThai} น.`,
+      message: `ส่งแจ้งเตือนย้ำเตือนก่อนปิดรับแทงรอบวันที่ ${currentThaiDateInfo.dateKey} ไปแล้ว`,
+    });
+    return;
+  }
+
+  const inOneHourWindow = minutesUntilCutoff > 0 && minutesUntilCutoff <= 75;
+  if (!inOneHourWindow && !forceTrigger) {
+    res.json({
+      success: true,
+      reminded: false,
+      code: minutesUntilCutoff <= 0 ? 'CUTOFF_PASSED' : 'OUTSIDE_1H_WINDOW',
+      hasSavedConstructor,
+      dateKey: currentThaiDateInfo.dateKey,
+      minutesUntilCutoff,
+      earliestKickOffThai: `${cutoffClockThai} น.`,
+      message:
+        minutesUntilCutoff <= 0
+          ? `เลยเวลาปิดรับแทงคู่แรก (${cutoffClockThai} น.) แล้ว`
+          : `ยังไม่เข้าช่วง 1 ชั่วโมงก่อนปิดรับแทง (เหลือ ${minutesUntilCutoff} นาที · ปิดรับ ${cutoffClockThai} น.)`,
+    });
+    return;
+  }
+
+  const textMsg = formatTelegramPreCloseReminderMessage(
+    currentCorrectScoreTip,
+    Math.max(1, minutesUntilCutoff > 0 ? minutesUntilCutoff : 60),
+    cutoffClockThai
+  );
+  const matchTitle = currentCorrectScoreTip.betConstructor?.isValid
+    ? `${currentCorrectScoreTip.betConstructor.team1.map((t) => t.teamName).join('+')} vs ${currentCorrectScoreTip.betConstructor.team2
+        .map((t) => t.teamName)
+        .join('+')}`
+    : `${currentCorrectScoreTip.selectedMatch.homeTeam} vs ${currentCorrectScoreTip.selectedMatch.awayTeam}`;
+
+  let status: 'SUCCESS' | 'SIMULATED' | 'FAILED' = 'SIMULATED';
+  let apiResponseMsg = 'โหมดจำลอง (กรุณาระบุ TELEGRAM_BOT_TOKEN และ TELEGRAM_CHAT_ID เพื่อส่งย้ำเตือนเข้า Telegram จริง)';
+
+  if (telegramConfig.botToken && telegramConfig.chatId) {
+    try {
+      const tgRes = await fetch(`https://api.telegram.org/bot${telegramConfig.botToken}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: telegramConfig.chatId,
+          text: textMsg,
+          parse_mode: 'HTML',
+          disable_web_page_preview: true,
+        }),
+      });
+      const tgJson: any = await tgRes.json().catch(() => ({}));
+      if (tgRes.ok && tgJson.ok !== false) {
+        status = 'SUCCESS';
+        apiResponseMsg = `Telegram Reminder HTTP ${tgRes.status} OK (Msg ID: ${tgJson.result?.message_id || 'ok'})`;
+      } else {
+        status = 'FAILED';
+        apiResponseMsg = `Telegram Reminder Error HTTP ${tgRes.status}: ${tgJson.description || 'Unknown error'}`;
+      }
+    } catch (err: any) {
+      status = 'FAILED';
+      apiResponseMsg = `Telegram Reminder Network Error: ${err?.message || 'Unknown'}`;
+    }
+  } else if (telegramConfig.customWebhookUrl) {
+    try {
+      const hookRes = await fetch(telegramConfig.customWebhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          event: 'TELEGRAM_1H_REMINDER',
+          dateKey: currentThaiDateInfo.dateKey,
+          matchTitle,
+          minutesUntilCutoff,
+          message: stripTelegramHtmlForPreview(textMsg),
+        }),
+      });
+      status = hookRes.ok ? 'SUCCESS' : 'FAILED';
+      apiResponseMsg = `Webhook Reminder HTTP ${hookRes.status}`;
+    } catch (err: any) {
+      status = 'FAILED';
+      apiResponseMsg = `Webhook Reminder Error: ${err?.message || 'Unknown'}`;
+    }
+  }
+
+  const logEntry: TelegramNotificationLog = {
+    id: `tg-rem-${Date.now()}`,
+    timestamp: new Date().toISOString(),
+    dateKey: currentThaiDateInfo.dateKey,
+    triggerType: 'TOTO_REMINDER_1H',
+    status,
+    chatId: telegramConfig.chatId || 'SANDBOX_PREVIEW',
+    matchTitle,
+    messagePreview: stripTelegramHtmlForPreview(textMsg),
+    apiResponseMsg,
+  };
+  telegramLogs.unshift(logEntry);
+  if (telegramLogs.length > 30) telegramLogs = telegramLogs.slice(0, 30);
+
+  if (status === 'SUCCESS') {
+    telegramConfig.lastReminderDateKey = currentThaiDateInfo.dateKey;
+    telegramConfig.lastReminderAt = new Date().toISOString();
+  }
+  savePersistedState();
+  await flushKVSave();
+
+  res.json({
+    success: status !== 'FAILED',
+    reminded: status === 'SUCCESS',
+    status,
+    code: status === 'SUCCESS' ? 'REMINDER_SENT' : status === 'SIMULATED' ? 'MISSING_CREDENTIALS' : 'TELEGRAM_API_ERROR',
+    hasSavedConstructor,
+    dateKey: currentThaiDateInfo.dateKey,
+    minutesUntilCutoff,
+    earliestKickOffThai: `${cutoffClockThai} น.`,
+    log: logEntry,
+    message: apiResponseMsg,
   });
 });
 
