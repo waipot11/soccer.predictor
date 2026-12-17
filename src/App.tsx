@@ -11,6 +11,7 @@ import { MatchDetailModal } from './components/MatchDetailModal';
 import { FacebookAutomationPanel } from './components/FacebookAutomationPanel';
 import { PerformanceAudit } from './components/PerformanceAudit';
 import { LiveSportsChannel } from './components/LiveSportsChannel';
+import { WinLossTrackerCard } from './components/WinLossTrackerCard';
 import {
   AccumulatorTicket,
   ActiveSyncedRoundInfo,
@@ -19,6 +20,7 @@ import {
   BetConstructorEvaluation,
   BetConstructorFilterConfig,
   BetConstructorPresetKey,
+  BetTrackStatus,
   FacebookConfig,
   MatchFixture,
   PostLog,
@@ -28,6 +30,7 @@ import {
   RandomPickOneXBetCriteria,
   SupportedDayOffset,
   TelegramDiagnostics,
+  WinLossTrackerSummary,
 } from './types';
 import { CheckCircle2, AlertCircle, RefreshCw, BellRing, Send, Settings, AlertTriangle } from 'lucide-react';
 
@@ -42,6 +45,7 @@ export default function App() {
   const [logs, setLogs] = useState<PostLog[]>([]);
   const [selectedMatch, setSelectedMatch] = useState<MatchFixture | null>(null);
   const [telegramDiagnostics, setTelegramDiagnostics] = useState<TelegramDiagnostics | null>(null);
+  const [winLossTracker, setWinLossTracker] = useState<WinLossTrackerSummary | null>(null);
   const [browserNotifyEnabled, setBrowserNotifyEnabled] = useState<boolean>(() => {
     try {
       return typeof window !== 'undefined' && localStorage.getItem('kickai_browser_notify_enabled') === 'true';
@@ -127,6 +131,57 @@ export default function App() {
     }
   };
 
+  const handleRefreshTrackerStats = async () => {
+    try {
+      const res = await fetch('/api/tracker/stats');
+      const data = await res.json();
+      if (data?.success && data.summary) {
+        setWinLossTracker(data.summary);
+      }
+    } catch {
+      showToast('ไม่สามารถรีเฟรชข้อมูลสถิติ Win/Loss ได้', 'error');
+    }
+  };
+
+  const handleSettleTrackedBet = async (
+    betId: string,
+    status: Exclude<BetTrackStatus, 'PENDING'>
+  ) => {
+    try {
+      const res = await fetch('/api/tracker/record', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ betId, status }),
+      });
+      const data = await res.json();
+      if (data?.summary) setWinLossTracker(data.summary);
+      showToast(
+        data?.message || (res.ok ? `บันทึกผลโพย ${betId} สำเร็จ` : 'บันทึกผลไม่สำเร็จ'),
+        res.ok ? 'success' : 'error'
+      );
+    } catch {
+      showToast('เกิดข้อผิดพลาดในการบันทึกผลโพย', 'error');
+    }
+  };
+
+  const handleRecordActiveSlip = async (status?: BetTrackStatus) => {
+    try {
+      const res = await fetch('/api/tracker/record', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'CREATE_FROM_ACTIVE', status: status || 'PENDING' }),
+      });
+      const data = await res.json();
+      if (data?.summary) setWinLossTracker(data.summary);
+      showToast(
+        data?.message || (res.ok ? 'บันทึกโพยปัจจุบันเข้าระบบสถิติแล้ว' : 'บันทึกโพยไม่สำเร็จ'),
+        res.ok ? 'success' : 'error'
+      );
+    } catch {
+      showToast('เกิดข้อผิดพลาดในการบันทึกโพย', 'error');
+    }
+  };
+
   const handleQuickSendTelegramFromBanner = async (overrideDayOffset?: SupportedDayOffset): Promise<boolean> => {
     const targetDayOffset = overrideDayOffset ?? selectedDayOffset;
     try {
@@ -138,6 +193,9 @@ export default function App() {
       });
       const data = await res.json();
       if (data.diagnostics) setTelegramDiagnostics(data.diagnostics);
+      if (data.success) {
+        await handleRefreshTrackerStats();
+      }
       showToast(data.message || (data.success ? 'ส่งโพยเข้า Telegram สำเร็จ!' : 'ส่งไม่สำเร็จ'), data.success ? 'success' : 'error');
       return Boolean(data.success);
     } catch {
@@ -187,6 +245,7 @@ export default function App() {
       if (todayData.audits) setPastAudits(todayData.audits);
       if (todayData.marketComparison) setMarketComparison(todayData.marketComparison);
       if (todayData.constructorFilter) setConstructorFilter(todayData.constructorFilter);
+      if (todayData.winLossTracker) setWinLossTracker(todayData.winLossTracker);
       if (todayData.telegramStatus?.diagnostics) setTelegramDiagnostics(todayData.telegramStatus.diagnostics);
       if (fbData.config) {
         setFbConfig(fbData.config);
@@ -267,6 +326,7 @@ export default function App() {
         if (data.audits) setPastAudits(data.audits);
         if (data.marketComparison) setMarketComparison(data.marketComparison);
         if (data.constructorFilter) setConstructorFilter(data.constructorFilter);
+        if (data.winLossTracker) setWinLossTracker(data.winLossTracker);
       } catch {
         // silent background poll
       }
@@ -292,6 +352,7 @@ export default function App() {
       if (data.pool) setQualifiedPool(data.pool);
       if (data.accumulator) setAccumulator(data.accumulator);
       if (data.constructorFilter) setConstructorFilter(data.constructorFilter);
+      if (data.winLossTracker) setWinLossTracker(data.winLossTracker);
       const label =
         data.thaiDateInfo?.fullThaiDateString ||
         (targetOffset === 2 ? 'มะรืน (+2 วัน)' : targetOffset === 1 ? 'วันถัดไป (+1 วัน)' : 'วันนี้');
@@ -946,47 +1007,57 @@ export default function App() {
       {/* Tab Content Areas */}
       <main className="flex-1 pb-16">
         {activeTab === 'accumulator' && (
-          <BetBuilderWorkspace
-            accumulator={accumulator}
-            correctScoreTip={correctScoreTip}
-            qualifiedPool={qualifiedPool}
-            pastAudits={pastAudits}
-            onSelectMatchDetail={(m) => setSelectedMatch(m)}
-            onSelectMatch={handleSelectMatch}
-            onRandomBestPick={handleRandomBestPick}
-            isRandomPicking={isRandomPicking}
-            onAnalyzeAI={handleAnalyzeAI}
-            isAnalyzing={isAnalyzing}
-            onSyncRealSchedule={handleSyncRealSchedule}
-            isSyncingReal={isSyncingReal}
-            onAddCustomMatch={handleAddCustomMatch}
-            onUpdateHdpOdds={handleUpdateHdpOdds}
-            onCalculateBetBuilder={handleCalculateBetBuilder}
-            onCalculateBetConstructor={handleCalculateBetConstructor}
-            constructorFilter={constructorFilter}
-            onUpdateConstructorFilter={handleUpdateConstructorFilter}
-            onSendToTelegram={() => handleQuickSendTelegramFromBanner()}
-            onSendNextDayToTelegram={() => handleQuickSendTelegramFromBanner(selectedDayOffset === 2 ? 2 : 1)}
-            isSendingTelegram={isSendingTelegramBanner}
-            dayOffset={selectedDayOffset}
-            activeSyncedRound={activeSyncedRound}
-            isSwitchingDay={isSwitchingDay}
-            activeDateLabel={activeThaiDateInfo?.fullThaiDateString}
-            onSwitchDay={handleSwitchDay}
-            onDownloadSlip={handleDownloadRoundSlip}
-            onNavigateToFacebook={() => {
-              setActiveTab('facebook');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-            onNavigateToLive={() => {
-              setActiveTab('live');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-            onNavigateToPerformance={() => {
-              setActiveTab('performance');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-          />
+          <>
+            <BetBuilderWorkspace
+              accumulator={accumulator}
+              correctScoreTip={correctScoreTip}
+              qualifiedPool={qualifiedPool}
+              pastAudits={pastAudits}
+              onSelectMatchDetail={(m) => setSelectedMatch(m)}
+              onSelectMatch={handleSelectMatch}
+              onRandomBestPick={handleRandomBestPick}
+              isRandomPicking={isRandomPicking}
+              onAnalyzeAI={handleAnalyzeAI}
+              isAnalyzing={isAnalyzing}
+              onSyncRealSchedule={handleSyncRealSchedule}
+              isSyncingReal={isSyncingReal}
+              onAddCustomMatch={handleAddCustomMatch}
+              onUpdateHdpOdds={handleUpdateHdpOdds}
+              onCalculateBetBuilder={handleCalculateBetBuilder}
+              onCalculateBetConstructor={handleCalculateBetConstructor}
+              constructorFilter={constructorFilter}
+              onUpdateConstructorFilter={handleUpdateConstructorFilter}
+              onSendToTelegram={() => handleQuickSendTelegramFromBanner()}
+              onSendNextDayToTelegram={() => handleQuickSendTelegramFromBanner(selectedDayOffset === 2 ? 2 : 1)}
+              isSendingTelegram={isSendingTelegramBanner}
+              dayOffset={selectedDayOffset}
+              activeSyncedRound={activeSyncedRound}
+              isSwitchingDay={isSwitchingDay}
+              activeDateLabel={activeThaiDateInfo?.fullThaiDateString}
+              onSwitchDay={handleSwitchDay}
+              onDownloadSlip={handleDownloadRoundSlip}
+              onNavigateToFacebook={() => {
+                setActiveTab('facebook');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              onNavigateToLive={() => {
+                setActiveTab('live');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              onNavigateToPerformance={() => {
+                setActiveTab('performance');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+            />
+
+            <WinLossTrackerCard
+              summary={winLossTracker}
+              isLoading={isLoading}
+              onSettleBet={handleSettleTrackedBet}
+              onRecordActiveSlip={handleRecordActiveSlip}
+              onRefreshStats={handleRefreshTrackerStats}
+            />
+          </>
         )}
 
         {activeTab === 'live' && (

@@ -714,3 +714,62 @@ export interface OneXBetFilterReport {
   }[];
   fallbackUsed: boolean;
 }
+
+// --- TELEGRAM & WEB WIN/LOSS TRACKER TYPES ---
+export type BetTrackStatus = 'PENDING' | 'WIN' | 'LOSS' | 'VOID';
+export type BetTrackSourceType = 'OCR_SCREENSHOT' | 'SCHEDULE' | 'CRON' | 'MANUAL';
+
+export interface BetTrackRecord {
+  betId: string;
+  dateKey: string;
+  createdAt: string;
+  settledAt?: string;
+  matchupSummary: string;
+  team1Names: string[];
+  team2Names: string[];
+  marketLabelThai: string;
+  presetLabelThai?: string;
+  odds: number;
+  expectedHitProb?: number;
+  sourceType: BetTrackSourceType;
+  status: BetTrackStatus;
+  profitUnits: number;
+  telegramChatId?: string;
+  telegramMessageId?: number;
+  telegramMessageHtml?: string;
+}
+
+export interface WinLossPeriodStats {
+  labelThai: string;
+  totalBets: number;
+  settledBets: number;
+  decidedBets: number;
+  pendingBets: number;
+  wins: number;
+  losses: number;
+  voids: number;
+  winRatePercent: number;
+  avgOdds: number;
+  breakEvenPercent: number;
+  netUnits: number;
+  roiPercent: number;
+}
+
+export interface WinLossDailyBucket {
+  dateKey: string;
+  shortDateThai: string;
+  wins: number;
+  losses: number;
+  voids: number;
+  pending: number;
+  netUnits: number;
+}
+
+export interface WinLossTrackerSummary {
+  weekly: WinLossPeriodStats;
+  allTime: WinLossPeriodStats;
+  dailySeries: WinLossDailyBucket[];
+  recentRecords: BetTrackRecord[];
+  currentStreak: number;
+}
+

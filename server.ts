@@ -78,6 +78,12 @@ import type {
   BetConstructorPresetKey,
   BetConstructorPresets,
   BetConstructorTeamSlot,
+  BetTrackRecord,
+  BetTrackSourceType,
+  BetTrackStatus,
+  WinLossDailyBucket,
+  WinLossPeriodStats,
+  WinLossTrackerSummary,
 } from './src/types.js';
 
 export interface ConsensusInstitute {
@@ -555,6 +561,7 @@ let constructorFilterConfig: BetConstructorFilterConfig = {
   minOdds: 1.70,
   majorLeaguesOnly: true,
 };
+let betTrackRecords: BetTrackRecord[] = [];
 let activeGroundingDateKey: string | null = null;
 let activeSyncedRound: ActiveSyncedRoundInfo = {
   activeDayOffset: 0,
@@ -564,6 +571,340 @@ let activeSyncedRound: ActiveSyncedRoundInfo = {
   summaryLabelThai: 'รอบวันนี้',
   sourceType: 'SCHEDULE',
 };
+
+function normalizeBetTrackRecord(raw: any): BetTrackRecord | null {
+  if (!raw || typeof raw !== 'object' || !raw.betId) return null;
+  const statusRaw = String(raw.status || 'PENDING').toUpperCase();
+  const status: BetTrackStatus =
+    statusRaw === 'WIN' || statusRaw === 'LOSS' || statusRaw === 'VOID' ? statusRaw : 'PENDING';
+  const oddsNum = Number(raw.odds);
+  const odds = Number.isFinite(oddsNum) && oddsNum >= 1.01 ? Number(oddsNum.toFixed(2)) : 1.70;
+  let profitUnits = Number(raw.profitUnits);
+  if (!Number.isFinite(profitUnits)) {
+    profitUnits = status === 'WIN' ? Number((odds - 1).toFixed(2)) : status === 'LOSS' ? -1 : 0;
+  }
+  const sourceRaw = String(raw.sourceType || 'SCHEDULE').toUpperCase();
+  const sourceType: BetTrackSourceType =
+    sourceRaw === 'OCR_SCREENSHOT' || sourceRaw === 'CRON' || sourceRaw === 'MANUAL'
+      ? sourceRaw
+      : 'SCHEDULE';
+
+  return {
+    betId: String(raw.betId),
+    dateKey: String(raw.dateKey || computeThaiBettingDate(Date.now(), 0).dateKey),
+    createdAt: String(raw.createdAt || new Date().toISOString()),
+    settledAt: raw.settledAt ? String(raw.settledAt) : undefined,
+    matchupSummary: String(raw.matchupSummary || '1xBet ตัวสร้างเดิมพัน'),
+    team1Names: Array.isArray(raw.team1Names) ? raw.team1Names.map(String) : [],
+    team2Names: Array.isArray(raw.team2Names) ? raw.team2Names.map(String) : [],
+    marketLabelThai: String(raw.marketLabelThai || 'ทีม 1 ชนะ'),
+    presetLabelThai: raw.presetLabelThai ? String(raw.presetLabelThai) : undefined,
+    odds,
+    expectedHitProb: typeof raw.expectedHitProb === 'number' ? raw.expectedHitProb : undefined,
+    sourceType,
+    status,
+    profitUnits: Number(profitUnits.toFixed(2)),
+    telegramChatId: raw.telegramChatId ? String(raw.telegramChatId) : undefined,
+    telegramMessageId: typeof raw.telegramMessageId === 'number' ? raw.telegramMessageId : undefined,
+    telegramMessageHtml: raw.telegramMessageHtml ? String(raw.telegramMessageHtml) : undefined,
+  };
+}
+
+function generateNextBetTrackId(dateKey: string): string {
+  const compactDate = (dateKey || computeThaiBettingDate(Date.now(), 0).dateKey).replace(/[^0-9]/g, '').slice(0, 8);
+  const prefix = `BET-${compactDate}-`;
+  let maxSeq = 0;
+  for (const rec of betTrackRecords) {
+    if (rec.betId.startsWith(prefix)) {
+      const seqNum = Number(rec.betId.slice(prefix.length));
+      if (Number.isFinite(seqNum) && seqNum > maxSeq) maxSeq = seqNum;
+    }
+  }
+  const nextSeq = String(maxSeq + 1).padStart(2, '0');
+  return `${prefix}${nextSeq}`;
+}
+
+function createBetTrackRecordFromTip(
+  tip: CorrectScoreTip,
+  options?: { dateKey?: string; sourceType?: BetTrackSourceType }
+): BetTrackRecord {
+  const dateKey = options?.dateKey || computeThaiBettingDate(Date.now(), 0).dateKey;
+  const betId = generateNextBetTrackId(dateKey);
+  const bc = tip.betConstructor;
+  const m = tip.selectedMatch;
+  const slip = tip.betBuilderSlip || m.activeBetBuilder;
+
+  let team1Names: string[] = [];
+  let team2Names: string[] = [];
+  let matchupSummary = `${m.homeTeam} vs ${m.awayTeam}`;
+  let marketLabelThai = m.recommendedPick || 'ทีม 1 ชนะ';
+  let presetLabelThai: string | undefined;
+  let odds = Number(m.decimalOdds || 1.70);
+  let expectedHitProb = Number(m.individualWinProbability || 60);
+
+  if (bc && bc.isValid) {
+    team1Names = bc.team1.map((t) => t.teamName);
+    team2Names = bc.team2.map((t) => t.teamName);
+    matchupSummary = `ทีม 1 [${team1Names.join(' + ')}] VS ทีม 2 [${team2Names.join(' + ')}]`;
+    marketLabelThai = bc.primaryMarket.labelThai;
+    presetLabelThai = bc.presetLabelThai;
+    odds = Number(bc.primaryMarket.odds || 1.70);
+    expectedHitProb = Number(bc.primaryMarket.probability || 58);
+  } else {
+    team1Names = [m.homeTeam];
+    team2Names = [m.awayTeam];
+    if (slip && slip.selectedLegs.length > 0) {
+      marketLabelThai = slip.selectedLegs.map((l) => l.labelThai).join(' + ');
+      odds = Number(slip.combinedOdds || odds);
+      expectedHitProb = Number(slip.estimatedHitProb || expectedHitProb);
+    }
+  }
+
+  const record: BetTrackRecord = {
+    betId,
+    dateKey,
+    createdAt: new Date().toISOString(),
+    matchupSummary,
+    team1Names,
+    team2Names,
+    marketLabelThai,
+    presetLabelThai,
+    odds: Number(Math.max(1.01, odds).toFixed(2)),
+    expectedHitProb: Number(expectedHitProb.toFixed(1)),
+    sourceType: options?.sourceType || (bc?.isOcrSource ? 'OCR_SCREENSHOT' : 'SCHEDULE'),
+    status: 'PENDING',
+    profitUnits: 0,
+  };
+
+  betTrackRecords.unshift(record);
+  if (betTrackRecords.length > 150) {
+    betTrackRecords = betTrackRecords.slice(0, 150);
+  }
+  return record;
+}
+
+function removeUnsentBetTrackRecord(betId?: string): void {
+  if (!betId) return;
+  const idx = betTrackRecords.findIndex((r) => r.betId === betId && r.status === 'PENDING' && !r.telegramMessageId);
+  if (idx >= 0) {
+    betTrackRecords.splice(idx, 1);
+  }
+}
+
+function computeWinLossPeriodStats(records: BetTrackRecord[], labelThai: string): WinLossPeriodStats {
+  const wins = records.filter((r) => r.status === 'WIN').length;
+  const losses = records.filter((r) => r.status === 'LOSS').length;
+  const voids = records.filter((r) => r.status === 'VOID').length;
+  const pendingBets = records.filter((r) => r.status === 'PENDING').length;
+  const settledBets = wins + losses + voids;
+  const decidedBets = wins + losses;
+  const decidedRecords = records.filter((r) => r.status === 'WIN' || r.status === 'LOSS');
+  const winRatePercent = decidedBets > 0 ? Number(((wins / decidedBets) * 100).toFixed(1)) : 0;
+  const avgOdds =
+    decidedRecords.length > 0
+      ? Number((decidedRecords.reduce((acc, r) => acc + r.odds, 0) / decidedRecords.length).toFixed(2))
+      : 0;
+  const breakEvenPercent = avgOdds > 0 ? Number((100 / avgOdds).toFixed(1)) : 0;
+  const netUnits = Number(
+    records
+      .filter((r) => r.status !== 'PENDING')
+      .reduce((acc, r) => acc + r.profitUnits, 0)
+      .toFixed(2)
+  );
+  const roiPercent = decidedBets > 0 ? Number(((netUnits / decidedBets) * 100).toFixed(1)) : 0;
+
+  return {
+    labelThai,
+    totalBets: records.length,
+    settledBets,
+    decidedBets,
+    pendingBets,
+    wins,
+    losses,
+    voids,
+    winRatePercent,
+    avgOdds,
+    breakEvenPercent,
+    netUnits,
+    roiPercent,
+  };
+}
+
+function computeWinLossTrackerSummary(): WinLossTrackerSummary {
+  const weekBuckets: Array<{ dateKey: string; shortDateThai: string }> = [];
+  const weekDateKeySet = new Set<string>();
+  for (let offset = -6; offset <= 0; offset++) {
+    const info = computeThaiBettingDate(Date.now(), offset);
+    weekDateKeySet.add(info.dateKey);
+    weekBuckets.push({
+      dateKey: info.dateKey,
+      shortDateThai: info.shortThaiDateString,
+    });
+  }
+
+  const weeklyRecords = betTrackRecords.filter((r) => weekDateKeySet.has(r.dateKey));
+  const weekly = computeWinLossPeriodStats(weeklyRecords, '7 วันล่าสุด (รายสัปดาห์)');
+  const allTime = computeWinLossPeriodStats(betTrackRecords, 'สะสมทั้งหมด');
+
+  const dailySeries: WinLossDailyBucket[] = weekBuckets.map((b) => {
+    const dayRecs = betTrackRecords.filter((r) => r.dateKey === b.dateKey);
+    return {
+      dateKey: b.dateKey,
+      shortDateThai: b.shortDateThai,
+      wins: dayRecs.filter((r) => r.status === 'WIN').length,
+      losses: dayRecs.filter((r) => r.status === 'LOSS').length,
+      voids: dayRecs.filter((r) => r.status === 'VOID').length,
+      pending: dayRecs.filter((r) => r.status === 'PENDING').length,
+      netUnits: Number(
+        dayRecs
+          .filter((r) => r.status !== 'PENDING')
+          .reduce((acc, r) => acc + r.profitUnits, 0)
+          .toFixed(2)
+      ),
+    };
+  });
+
+  let currentStreak = 0;
+  const settledDecided = betTrackRecords.filter((r) => r.status === 'WIN' || r.status === 'LOSS');
+  if (settledDecided.length > 0) {
+    const first = settledDecided[0].status;
+    for (const r of settledDecided) {
+      if (r.status === first) {
+        currentStreak += first === 'WIN' ? 1 : -1;
+      } else {
+        break;
+      }
+    }
+  }
+
+  return {
+    weekly,
+    allTime,
+    dailySeries,
+    recentRecords: betTrackRecords.slice(0, 30).map((r) => ({
+      ...r,
+      telegramMessageHtml: undefined,
+    })),
+    currentStreak,
+  };
+}
+
+function settleBetTrackRecord(
+  betId: string,
+  nextStatus: Exclude<BetTrackStatus, 'PENDING'>
+): { ok: boolean; alreadySettled?: boolean; record?: BetTrackRecord } {
+  const record = betTrackRecords.find((r) => r.betId === betId);
+  if (!record) return { ok: false };
+  if (record.status !== 'PENDING') {
+    return { ok: false, alreadySettled: true, record };
+  }
+  record.status = nextStatus;
+  record.settledAt = new Date().toISOString();
+  record.profitUnits =
+    nextStatus === 'WIN'
+      ? Number(Math.max(0.01, record.odds - 1).toFixed(2))
+      : nextStatus === 'LOSS'
+      ? -1.0
+      : 0.0;
+  return { ok: true, record };
+}
+
+function buildBetTrackSettlementFooterHtml(record: BetTrackRecord): string {
+  const unitsText =
+    record.profitUnits > 0
+      ? `+${record.profitUnits.toFixed(2)} หน่วย`
+      : record.profitUnits < 0
+      ? `${record.profitUnits.toFixed(2)} หน่วย`
+      : `0.00 หน่วย`;
+  const statusLine =
+    record.status === 'WIN'
+      ? `✅ <b>เข้า (รับทรัพย์ @${record.odds.toFixed(2)} | ${unitsText})</b>`
+      : record.status === 'LOSS'
+      ? `❌ <b>หลุด (${unitsText})</b>`
+      : `➖ <b>ยก/คืนทุน (${unitsText})</b>`;
+
+  return [
+    ``,
+    `━━━━━━━━━━━━━━━━━━━━`,
+    `📌 <b>สถานะโพย [${escapeTelegramHtml(record.betId)}]:</b> ${statusLine}`,
+    `🕒 <i>บันทึกผลเมื่อ ${escapeTelegramHtml(formatThaiDateAndClock(record.settledAt || new Date().toISOString()))}</i>`,
+  ].join('\n');
+}
+
+function formatTelegramWinLossStatsHtml(summary: WinLossTrackerSummary): string {
+  const w = summary.weekly;
+  const a = summary.allTime;
+  const formatUnits = (u: number) => `${u > 0 ? '+' : ''}${u.toFixed(2)} หน่วย`;
+  const formatRoi = (roi: number) => `${roi > 0 ? '+' : ''}${roi.toFixed(1)}%`;
+
+  const lines: string[] = [
+    `📊 <b>[KickAI · สถิติเข้า-หลุดจริง (Win/Loss Tracker)]</b>`,
+    `🗓️ <b>สรุปผลงาน 7 วันล่าสุด (รายสัปดาห์):</b>`,
+    `━━━━━━━━━━━━━━━━━━━━`,
+  ];
+
+  if (w.totalBets === 0 && a.totalBets === 0) {
+    lines.push(`ℹ️ ยังไม่มีประวัติโพยที่บันทึกผลในระบบ`);
+    lines.push(`💡 เมื่อบอทส่งโพย <b>1xBet ตัวสร้างเดิมพัน</b> (จากการสแกนรูป, /today หรือ /next) จะมีปุ่ม <code>✅ เข้า</code> / <code>❌ หลุด</code> / <code>➖ ยก</code> ใต้โพยให้กดบันทึกทันทีครับ`);
+    return lines.join('\n');
+  }
+
+  lines.push(
+    `• โพยทั้งหมด: <b>${w.totalBets}</b> โพย (บันทึกแล้ว <b>${w.settledBets}</b> · รอผล ${w.pendingBets})`
+  );
+  lines.push(
+    `• ผลสรุป: ✅ เข้า <b>${w.wins}</b> · ❌ หลุด <b>${w.losses}</b> · ➖ ยก <b>${w.voids}</b>`
+  );
+  lines.push(
+    `• 🎯 <b>Win Rate จริง:</b> <b>${w.winRatePercent.toFixed(1)}%</b> ${
+      w.avgOdds > 0 ? `(จุดคุ้มทุน ${w.breakEvenPercent.toFixed(1)}% @ค่าน้ำเฉลี่ย ${w.avgOdds.toFixed(2)})` : ''
+    }`
+  );
+  lines.push(
+    `• 💰 <b>กำไร/ขาดทุนสุทธิ (1 หน่วย/โพย):</b> <b>${escapeTelegramHtml(formatUnits(w.netUnits))}</b> · ROI <b>${escapeTelegramHtml(
+      formatRoi(w.roiPercent)
+    )}</b>`
+  );
+
+  if (summary.currentStreak !== 0) {
+    lines.push(
+      `• 🔥 <b>ฟอร์มต่อเนื่อง:</b> ${
+        summary.currentStreak > 0
+          ? `ชนะรวด ${summary.currentStreak} โพยติด ✅`
+          : `หลุด ${Math.abs(summary.currentStreak)} โพยติด ⚠️`
+      }`
+    );
+  }
+
+  lines.push(``);
+  lines.push(`🏆 <b>สถิติสะสมทั้งหมด (All-Time):</b>`);
+  lines.push(
+    `  เข้า ${a.wins} · หลุด ${a.losses} · ยก ${a.voids} | Win Rate <b>${a.winRatePercent.toFixed(
+      1
+    )}%</b> | สุทธิ <b>${escapeTelegramHtml(formatUnits(a.netUnits))}</b> (${escapeTelegramHtml(formatRoi(a.roiPercent))})`
+  );
+
+  const recent = summary.recentRecords.slice(0, 5);
+  if (recent.length > 0) {
+    lines.push(``);
+    lines.push(`🧾 <b>โพยล่าสุด 5 รายการ:</b>`);
+    recent.forEach((r, idx) => {
+      const icon = r.status === 'WIN' ? '✅' : r.status === 'LOSS' ? '❌' : r.status === 'VOID' ? '➖' : '⏳';
+      const unitTxt =
+        r.status === 'PENDING'
+          ? 'รอผล'
+          : `${r.profitUnits > 0 ? '+' : ''}${r.profitUnits.toFixed(2)} หน่วย`;
+      lines.push(
+        `  ${idx + 1}. ${icon} <code>${escapeTelegramHtml(r.betId)}</code> · ${escapeTelegramHtml(
+          r.marketLabelThai
+        )} (@${r.odds.toFixed(2)}) → <b>${escapeTelegramHtml(unitTxt)}</b>`
+      );
+      lines.push(`     <i>${escapeTelegramHtml(r.matchupSummary)}</i>`);
+    });
+  }
+
+  return lines.join('\n');
+}
 
 function sanitizeActiveSyncedRound(raw: any): ActiveSyncedRoundInfo {
   const offset = parseDayOffset(raw?.activeDayOffset);
@@ -607,6 +948,12 @@ function applyParsedPersistedState(parsed: any): void {
   if (!parsed || typeof parsed !== 'object') return;
   if (parsed.constructorFilterConfig && typeof parsed.constructorFilterConfig === 'object') {
     constructorFilterConfig = sanitizeConstructorFilter(parsed.constructorFilterConfig);
+  }
+  if (Array.isArray(parsed.betTrackRecords)) {
+    betTrackRecords = parsed.betTrackRecords
+      .map((item: any) => normalizeBetTrackRecord(item))
+      .filter((r: BetTrackRecord | null): r is BetTrackRecord => Boolean(r))
+      .slice(0, 150);
   }
   if (parsed.activeSyncedRound && typeof parsed.activeSyncedRound === 'object') {
     activeSyncedRound = sanitizeActiveSyncedRound(parsed.activeSyncedRound);
@@ -737,10 +1084,14 @@ function buildStateSnapshotJson(): string {
   for (const k of latestGroundedKeys) {
     compactGroundedCache[k] = groundedSlateCache[k];
   }
+  const compactTrackRecords = betTrackRecords.slice(0, 150).map((r, idx) =>
+    idx < 25 ? r : { ...r, telegramMessageHtml: undefined }
+  );
   return JSON.stringify(
     {
       updatedAt: new Date().toISOString(),
       constructorFilterConfig,
+      betTrackRecords: compactTrackRecords,
       activeSyncedRound,
       lastOcrSnapshot,
       telegramConfig: {
@@ -4803,7 +5154,7 @@ function formatThaiDateAndClock(isoString: string): string {
 
 function formatTelegramGoldenMatchMessage(
   tip: CorrectScoreTip,
-  options?: { isAdvanceNextDay?: boolean; dayOffset?: SupportedDayOffset; isOcrSource?: boolean }
+  options?: { isAdvanceNextDay?: boolean; dayOffset?: SupportedDayOffset; isOcrSource?: boolean; betId?: string }
 ): string {
   const m = tip.selectedMatch;
   const bc = tip.betConstructor;
@@ -4824,6 +5175,9 @@ function formatTelegramGoldenMatchMessage(
       ? `🧩 <b>[KickAI · 1xBet ตัวสร้างเดิมพัน (รอบพรุ่งนี้ +1 วัน)]</b>`
       : `🧩 <b>[KickAI · 1xBet ตัวสร้างเดิมพัน (Bet Constructor)]</b>`
   );
+  if (options?.betId) {
+    lines.push(`🆔 <b>รหัสโพย:</b> <code>${escapeTelegramHtml(options.betId)}</code>`);
+  }
   if (!isOcrMode) {
     lines.push(`📅 <b>รอบวัน:</b> ${escapeTelegramHtml(tip.todayDayLabel || tip.date)}`);
   }
@@ -5110,7 +5464,34 @@ async function sendTelegramPlainWarning(messageText: string): Promise<void> {
   }
 }
 
-function buildTelegramInlineKeyboard(mode: 'MAIN' | 'FILTER' | 'OCR_RESULT' = 'MAIN') {
+function buildTelegramInlineKeyboard(
+  mode: 'MAIN' | 'FILTER' | 'OCR_RESULT' | 'SETTLED_SLIP' = 'MAIN',
+  options?: { betId?: string }
+) {
+  const trackingRow = options?.betId
+    ? [
+        [
+          { text: '✅ เข้า (Win)', callback_data: `track_win_${options.betId}` },
+          { text: '❌ หลุด (Loss)', callback_data: `track_loss_${options.betId}` },
+          { text: '➖ ยก/คืนทุน (Void)', callback_data: `track_void_${options.betId}` },
+        ],
+      ]
+    : [];
+
+  if (mode === 'SETTLED_SLIP') {
+    return {
+      inline_keyboard: [
+        [
+          { text: '📊 สถิติเข้า-หลุด (รายสัปดาห์)', callback_data: 'kickai:stats' },
+        ],
+        [
+          { text: '📅 ดึงคู่แข่งวันนี้', callback_data: 'kickai:today' },
+          { text: '⏭️ โหลดข้อมูลรอบถัดไป (+1 วัน)', callback_data: 'kickai:nextday' },
+        ],
+      ],
+    };
+  }
+
   if (mode === 'FILTER') {
     const curMin = constructorFilterConfig.minOdds;
     const isMajor = constructorFilterConfig.majorLeaguesOnly;
@@ -5135,23 +5516,25 @@ function buildTelegramInlineKeyboard(mode: 'MAIN' | 'FILTER' | 'OCR_RESULT' = 'M
   if (mode === 'OCR_RESULT') {
     return {
       inline_keyboard: [
+        ...trackingRow,
         [
           { text: '🔄 ซิงค์เข้าหน้าเว็บแอป', callback_data: 'kickai:syncweb' },
           { text: '🎲 วิเคราะห์ใหม่', callback_data: 'kickai:reanalyze_ocr' },
         ],
         [
           { text: '🗑️ ล้างข้อมูลสแกน', callback_data: 'kickai:clear_ocr' },
-          { text: '📅 ดึงคู่แข่งวันนี้', callback_data: 'kickai:today' },
+          { text: '📊 สถิติเข้า-หลุด (รายสัปดาห์)', callback_data: 'kickai:stats' },
         ],
         [
+          { text: '📅 ดึงคู่แข่งวันนี้', callback_data: 'kickai:today' },
           { text: '⏭️ โหลดข้อมูลรอบถัดไป (+1 วัน)', callback_data: 'kickai:nextday' },
-          { text: '🔄 ซิงค์ตารางจริงสด', callback_data: 'kickai:sync' },
         ],
       ],
     };
   }
   return {
     inline_keyboard: [
+      ...trackingRow,
       [
         { text: '📅 ดึงคู่แข่งวันนี้', callback_data: 'kickai:today' },
         { text: '⏭️ โหลดข้อมูลรอบถัดไป (+1 วัน)', callback_data: 'kickai:nextday' },
@@ -5165,20 +5548,62 @@ function buildTelegramInlineKeyboard(mode: 'MAIN' | 'FILTER' | 'OCR_RESULT' = 'M
         { text: '🔄 ซิงค์ตารางจริงสด', callback_data: 'kickai:sync' },
       ],
       [
+        { text: '📊 สถิติเข้า-หลุด (รายสัปดาห์)', callback_data: 'kickai:stats' },
         { text: '📋 ตารางวันนี้ + พรุ่งนี้', callback_data: 'kickai:list' },
       ],
     ],
   };
 }
 
+async function editTelegramTrackedSlipMessage(
+  targetChatId: string | number,
+  messageId: number,
+  record: BetTrackRecord,
+  fallbackPlainText?: string
+): Promise<boolean> {
+  const creds = getEffectiveTelegramCredentials();
+  if (!creds.botToken || !targetChatId || !messageId) return false;
+  const baseHtml =
+    record.telegramMessageHtml ||
+    (fallbackPlainText ? escapeTelegramHtml(fallbackPlainText) : `🆔 <b>รหัสโพย:</b> <code>${escapeTelegramHtml(record.betId)}</code>\n📌 <b>คู่:</b> ${escapeTelegramHtml(record.matchupSummary)}`);
+  const footer = buildBetTrackSettlementFooterHtml(record);
+  const fullHtml = baseHtml.includes('สถานะโพย [') ? baseHtml : `${baseHtml}${footer}`;
+  const trimmedHtml = fullHtml.length > 4050 ? `${baseHtml.slice(0, Math.max(500, 4040 - footer.length))}...${footer}` : fullHtml;
+
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${creds.botToken}/editMessageText`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: targetChatId,
+        message_id: messageId,
+        text: trimmedHtml,
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+        reply_markup: buildTelegramInlineKeyboard('SETTLED_SLIP'),
+      }),
+    });
+    const json: any = await res.json().catch(() => ({}));
+    if (res.ok && json.ok !== false) {
+      record.telegramMessageHtml = trimmedHtml;
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 async function sendTelegramInteractiveMessage(
   targetChatId: string | number,
   textHtml: string,
   withKeyboard: boolean = true,
-  keyboardMode: 'MAIN' | 'FILTER' | 'OCR_RESULT' = 'MAIN'
+  keyboardMode: 'MAIN' | 'FILTER' | 'OCR_RESULT' | 'SETTLED_SLIP' = 'MAIN',
+  trackBetId?: string
 ): Promise<{ ok: boolean; messageId?: number; description?: string }> {
   const creds = getEffectiveTelegramCredentials();
   if (!creds.botToken || !targetChatId) {
+    removeUnsentBetTrackRecord(trackBetId);
     return { ok: false, description: 'Missing TELEGRAM_BOT_TOKEN or chat_id' };
   }
   try {
@@ -5190,15 +5615,27 @@ async function sendTelegramInteractiveMessage(
         text: textHtml,
         parse_mode: 'HTML',
         disable_web_page_preview: true,
-        ...(withKeyboard ? { reply_markup: buildTelegramInlineKeyboard(keyboardMode) } : {}),
+        ...(withKeyboard ? { reply_markup: buildTelegramInlineKeyboard(keyboardMode, { betId: trackBetId }) } : {}),
       }),
     });
     const json: any = await res.json().catch(() => ({}));
     if (res.ok && json.ok !== false) {
+      if (trackBetId) {
+        const rec = betTrackRecords.find((r) => r.betId === trackBetId);
+        if (rec) {
+          rec.telegramChatId = String(targetChatId);
+          rec.telegramMessageId = typeof json.result?.message_id === 'number' ? json.result.message_id : undefined;
+          rec.telegramMessageHtml = textHtml;
+          savePersistedState();
+          await flushKVSave();
+        }
+      }
       return { ok: true, messageId: json.result?.message_id };
     }
+    removeUnsentBetTrackRecord(trackBetId);
     return { ok: false, description: json.description || `HTTP ${res.status}` };
   } catch (err: any) {
+    removeUnsentBetTrackRecord(trackBetId);
     return { ok: false, description: err?.message || 'Network error' };
   }
 }
@@ -5221,7 +5658,21 @@ async function sendTelegramGoldenNotification(
   const matchTitle = isAdvanceNextDay
     ? `[+${resolvedOffset} วัน ${targetThaiInfo.shortThaiDateString}] ${m.homeTeam} vs ${m.awayTeam}`
     : `${m.homeTeam} vs ${m.awayTeam}`;
-  const textMsg = formatTelegramGoldenMatchMessage(targetTip, { dayOffset: resolvedOffset, isAdvanceNextDay });
+
+  const createdTrack = createBetTrackRecordFromTip(targetTip, {
+    dateKey: targetThaiInfo.dateKey,
+    sourceType:
+      triggerType === 'DAILY_0630_CRON' || triggerType === 'UPTIMEROBOT_CRON'
+        ? 'CRON'
+        : targetTip.betConstructor?.isOcrSource
+        ? 'OCR_SCREENSHOT'
+        : 'SCHEDULE',
+  });
+  const textMsg = formatTelegramGoldenMatchMessage(targetTip, {
+    dayOffset: resolvedOffset,
+    isAdvanceNextDay,
+    betId: createdTrack.betId,
+  });
   const creds = getEffectiveTelegramCredentials();
   const targetDisplay = creds.chatId || 'SANDBOX_PREVIEW';
 
@@ -5238,15 +5689,19 @@ async function sendTelegramGoldenNotification(
           text: textMsg,
           parse_mode: 'HTML',
           disable_web_page_preview: true,
-          reply_markup: buildTelegramInlineKeyboard(),
+          reply_markup: buildTelegramInlineKeyboard('MAIN', { betId: createdTrack.betId }),
         }),
       });
       const tgJson: any = await tgRes.json().catch(() => ({}));
       if (tgRes.ok && tgJson.ok !== false) {
         status = 'SUCCESS';
+        createdTrack.telegramChatId = String(creds.chatId);
+        createdTrack.telegramMessageId =
+          typeof tgJson.result?.message_id === 'number' ? tgJson.result.message_id : undefined;
+        createdTrack.telegramMessageHtml = textMsg;
         apiResponseMsg = isAdvanceNextDay
-          ? `ส่งข้อมูลรอบล่วงหน้า +${resolvedOffset} วัน (${targetThaiInfo.fullThaiDateString}) เข้า Telegram (${creds.chatId}) สำเร็จ! (Msg ID: ${tgJson.result?.message_id || 'ok'})`
-          : `Telegram Bot API HTTP ${tgRes.status} OK: ส่งแจ้งเตือนเข้า Chat (${creds.chatId}) สำเร็จ! (Msg ID: ${tgJson.result?.message_id || 'ok'})`;
+          ? `ส่งข้อมูลรอบล่วงหน้า +${resolvedOffset} วัน (${targetThaiInfo.fullThaiDateString}) เข้า Telegram (${creds.chatId}) สำเร็จ! [${createdTrack.betId}]`
+          : `Telegram Bot API HTTP ${tgRes.status} OK: ส่งแจ้งเตือนเข้า Chat (${creds.chatId}) สำเร็จ! [${createdTrack.betId}]`;
       } else {
         status = 'FAILED';
         apiResponseMsg = `Telegram API Error HTTP ${tgRes.status}: ${tgJson.description || 'Invalid bot token or chat_id'}`;
@@ -5264,6 +5719,7 @@ async function sendTelegramGoldenNotification(
           event: isAdvanceNextDay ? 'TELEGRAM_NEXT_DAY_PREVIEW' : 'TELEGRAM_GOLDEN_X2_0630',
           dayOffset: resolvedOffset,
           dateKey: targetThaiInfo.dateKey,
+          betId: createdTrack.betId,
           matchTitle,
           message: stripTelegramHtmlForPreview(textMsg),
         }),
@@ -5274,6 +5730,10 @@ async function sendTelegramGoldenNotification(
       status = 'FAILED';
       apiResponseMsg = `Webhook Error: ${err?.message || 'Unknown'}`;
     }
+  }
+
+  if (status !== 'SUCCESS') {
+    removeUnsentBetTrackRecord(createdTrack.betId);
   }
 
   const logEntry: TelegramNotificationLog = {
@@ -5737,6 +6197,7 @@ app.get('/api/football/today', async (req, res) => {
     audits: pastMatchAudits,
     marketComparison: monthlyComparisonCache,
     constructorFilter: constructorFilterConfig,
+    winLossTracker: computeWinLossTrackerSummary(),
     telegramStatus: {
       isEnabled: telegramConfig.isEnabled,
       sendTimeThai: telegramConfig.sendTimeThai,
@@ -5754,6 +6215,82 @@ app.get('/api/football/today', async (req, res) => {
       isEphemeralDataDir: DATA_DIR.startsWith('/tmp') && !HAS_KV_STORE,
       hasKvStore: HAS_KV_STORE,
     },
+  });
+});
+
+// 1.00 Get / Update Win-Loss Tracker Stats (synced with Telegram buttons)
+app.get('/api/tracker/stats', (_req, res) => {
+  res.json({
+    success: true,
+    summary: computeWinLossTrackerSummary(),
+  });
+});
+
+app.post('/api/tracker/record', async (req, res) => {
+  if (HAS_KV_STORE) {
+    await refreshLatestStateFromKVForAlbum();
+  }
+  const { betId, status: rawStatus, action } = req.body || {};
+
+  if (action === 'CREATE_FROM_ACTIVE') {
+    const activeOffset = getEffectiveSyncedDayOffset();
+    const slate = await fetchAndProcessMatches(activeOffset, { skipLiveSync: true });
+    const created = createBetTrackRecordFromTip(slate.tip, {
+      dateKey: slate.thaiInfo.dateKey,
+      sourceType: slate.tip.betConstructor?.isOcrSource ? 'OCR_SCREENSHOT' : 'MANUAL',
+    });
+    const upper = String(rawStatus || '').toUpperCase();
+    if (upper === 'WIN' || upper === 'LOSS' || upper === 'VOID') {
+      settleBetTrackRecord(created.betId, upper);
+    }
+    savePersistedState();
+    await flushKVSave();
+    res.json({
+      success: true,
+      record: { ...created, telegramMessageHtml: undefined },
+      summary: computeWinLossTrackerSummary(),
+      message: `บันทึกโพย ${created.betId} เรียบร้อยแล้ว`,
+    });
+    return;
+  }
+
+  const nextStatus = String(rawStatus || '').toUpperCase();
+  if (!betId || (nextStatus !== 'WIN' && nextStatus !== 'LOSS' && nextStatus !== 'VOID')) {
+    res.status(400).json({
+      success: false,
+      message: 'กรุณาระบุ betId และ status (WIN, LOSS, VOID)',
+    });
+    return;
+  }
+
+  const settled = settleBetTrackRecord(String(betId), nextStatus);
+  if (!settled.ok) {
+    res.status(settled.alreadySettled ? 409 : 404).json({
+      success: false,
+      alreadySettled: Boolean(settled.alreadySettled),
+      summary: computeWinLossTrackerSummary(),
+      message: settled.alreadySettled
+        ? `โพย ${betId} ถูกบันทึกผลไปแล้ว (${settled.record?.status})`
+        : `ไม่พบโพยรหัส ${betId}`,
+    });
+    return;
+  }
+
+  if (settled.record?.telegramChatId && settled.record?.telegramMessageId) {
+    await editTelegramTrackedSlipMessage(
+      settled.record.telegramChatId,
+      settled.record.telegramMessageId,
+      settled.record
+    );
+  }
+
+  savePersistedState();
+  await flushKVSave();
+  res.json({
+    success: true,
+    record: { ...settled.record, telegramMessageHtml: undefined },
+    summary: computeWinLossTrackerSummary(),
+    message: `บันทึกผลโพย ${betId} เป็น ${nextStatus} เรียบร้อยแล้ว`,
   });
 });
 
@@ -6849,10 +7386,11 @@ function buildTelegramMenuHtml(thaiInfo: ThaiDateInfo): string {
     `• <b>⚙️ ตั้งค่าตัวกรอง</b> (/filter) — ปรับ Min Odds (≥ 1.70) และสลับ 6 ลีกหลัก/ทุกลีก`,
     `• <b>🔄 ซิงค์ตารางจริงสด</b> (/sync) — ดึงผล/ราคาและคู่ใหม่ล่าสุด`,
     `• <b>📋 ตารางวันนี้ + พรุ่งนี้</b> (/list) — ดูคู่จริงทั้งหมดที่มี`,
+    `• <b>📊 สถิติเข้า-หลุด (รายสัปดาห์)</b> (/stats) — ดู Win Rate, กำไรสุทธิ และ ROI จริง`,
     `• 📸 <b>ส่งรูปหน้าจอ 1xBet (รูปเดียว/อัลบั้ม)</b> — สแกนชื่อทีมและราคาต่อรองจับคู่ให้อัตโนมัติ`,
     `━━━━━━━━━━━━━━━━━━━━`,
     `✍️ <b>หรือพิมพ์ส่งคู่ทีมมาให้ระบบวิเคราะห์ได้ทันที:</b>`,
-    `เช่น <code>Napoli vs Sunderland</code> · <code>/minodds 1.70</code> · <code>/leagues all</code> · <code>/odds 1.82</code>`,
+    `เช่น <code>Napoli vs Sunderland</code> · <code>/stats</code> · <code>/minodds 1.70</code> · <code>/odds 1.82</code>`,
   ].join('\n');
 }
 
@@ -7856,6 +8394,7 @@ function formatOcrResultTelegramHtml(result: {
   extracted: ExtractedOneXBetOcrMatch[];
   matches: MatchFixture[];
   tip: CorrectScoreTip;
+  betId?: string;
   appendInfo?: {
     isAppended: boolean;
     previousCount: number;
@@ -7901,12 +8440,14 @@ function formatOcrResultTelegramHtml(result: {
     return `${headerLines.join('\n')}${formatTelegramGoldenMatchMessage(result.tip, {
       dayOffset: result.dayOffset,
       isOcrSource: true,
+      betId: result.betId,
     })}`;
   }
 
   return `${headerLines.join('\n')}\n\n${formatTelegramGoldenMatchMessage(result.tip, {
     dayOffset: result.dayOffset,
     isOcrSource: true,
+    betId: result.betId,
   })}`;
 }
 
@@ -7958,8 +8499,15 @@ async function processTelegramOcrPhotoBatch(
       }
 
       const applied = await applyOcrExtractedMatchesToCentralDb(extracted, caption, mediaGroupId);
-      const htmlReply = formatOcrResultTelegramHtml(applied);
-      await sendTelegramInteractiveMessage(chatId, htmlReply, true, 'OCR_RESULT');
+      const shouldAttachTrack = Boolean(applied.tip.betConstructor?.isValid || applied.matches.length >= 2);
+      const tracked = shouldAttachTrack
+        ? createBetTrackRecordFromTip(applied.tip, {
+            dateKey: applied.thaiInfo.dateKey,
+            sourceType: 'OCR_SCREENSHOT',
+          })
+        : undefined;
+      const htmlReply = formatOcrResultTelegramHtml({ ...applied, betId: tracked?.betId });
+      await sendTelegramInteractiveMessage(chatId, htmlReply, true, 'OCR_RESULT', tracked?.betId);
       return { handled: true, action: 'photo_ocr_success' };
     } catch (err: any) {
       const msg = String(err?.message || err || 'Unknown error');
@@ -7983,19 +8531,28 @@ async function executeTelegramAction(
     | 'list'
     | 'menu'
     | 'filter'
+    | 'stats'
     | 'syncweb'
     | 'reanalyze_ocr'
     | 'clear_ocr',
   targetChatId: string | number
 ): Promise<{ ok: boolean; replyHtml: string }> {
   let replyHtml = '';
-  let keyboardMode: 'MAIN' | 'FILTER' | 'OCR_RESULT' = 'MAIN';
+  let keyboardMode: 'MAIN' | 'FILTER' | 'OCR_RESULT' | 'SETTLED_SLIP' = 'MAIN';
+  let trackBetId: string | undefined;
 
   if (actionKey === 'menu') {
     replyHtml = buildTelegramMenuHtml(currentThaiDateInfo);
   } else if (actionKey === 'filter') {
     replyHtml = buildTelegramFilterHtml(currentThaiDateInfo);
     keyboardMode = 'FILTER';
+  } else if (actionKey === 'stats') {
+    if (HAS_KV_STORE) {
+      await refreshLatestStateFromKVForAlbum();
+    }
+    const summary = computeWinLossTrackerSummary();
+    replyHtml = formatTelegramWinLossStatsHtml(summary);
+    keyboardMode = 'MAIN';
   } else if (actionKey === 'clear_ocr') {
     const cleared = await clearOcrExtractedData();
     replyHtml = [
@@ -8038,9 +8595,15 @@ async function executeTelegramAction(
       false
     );
     const reanalyzed = await reanalyzeLastOcrMatches();
+    const targetInfo = computeThaiBettingDate(Date.now(), reanalyzed.dayOffset);
+    const tracked = createBetTrackRecordFromTip(reanalyzed.tip, {
+      dateKey: targetInfo.dateKey,
+      sourceType: reanalyzed.tip.betConstructor?.isOcrSource ? 'OCR_SCREENSHOT' : 'SCHEDULE',
+    });
+    trackBetId = tracked.betId;
     replyHtml = `🎲 <b>วิเคราะห์สูตรใหม่เรียบร้อย (${escapeTelegramHtml(reanalyzed.variationLabel)})</b>\n\n${formatTelegramGoldenMatchMessage(
       reanalyzed.tip,
-      { dayOffset: reanalyzed.dayOffset, isOcrSource: reanalyzed.tip.betConstructor?.isOcrSource }
+      { dayOffset: reanalyzed.dayOffset, isOcrSource: reanalyzed.tip.betConstructor?.isOcrSource, betId: tracked.betId }
     )}`;
     keyboardMode = 'OCR_RESULT';
   } else if (actionKey === 'today') {
@@ -8054,7 +8617,12 @@ async function executeTelegramAction(
       syncActiveRound: true,
       triggeredBy: 'TELEGRAM',
     });
-    replyHtml = formatTelegramGoldenMatchMessage(slate.tip, { dayOffset: 0 });
+    const tracked = createBetTrackRecordFromTip(slate.tip, {
+      dateKey: slate.thaiInfo.dateKey,
+      sourceType: slate.tip.betConstructor?.isOcrSource ? 'OCR_SCREENSHOT' : 'SCHEDULE',
+    });
+    trackBetId = tracked.betId;
+    replyHtml = formatTelegramGoldenMatchMessage(slate.tip, { dayOffset: 0, betId: tracked.betId });
   } else if (actionKey === 'nextday' || actionKey === 'day2') {
     const targetOffset: SupportedDayOffset = actionKey === 'day2' ? 2 : 1;
     const waitText =
@@ -8075,7 +8643,12 @@ async function executeTelegramAction(
         `💡 คุณสามารถส่งรูปหน้าจอ 1xBet หรือพิมพ์ชื่อ 2 ทีมส่งมาในแชตนี้ (เช่น <code>Napoli vs Arsenal</code>) เพื่อให้ประมวลผลทันทีได้ครับ`,
       ].join('\n');
     } else {
-      replyHtml = `${formatTelegramGoldenMatchMessage(slate.tip, { dayOffset: targetOffset })}\n\n✅ <i>ซิงค์ข้อมูลรอบ +${targetOffset} วัน (${slate.matches.filter((m) => !m.id.startsWith('needs-live-sync-')).length} คู่) ลงระบบกลางแล้ว</i>`;
+      const tracked = createBetTrackRecordFromTip(slate.tip, {
+        dateKey: slate.thaiInfo.dateKey,
+        sourceType: slate.tip.betConstructor?.isOcrSource ? 'OCR_SCREENSHOT' : 'SCHEDULE',
+      });
+      trackBetId = tracked.betId;
+      replyHtml = `${formatTelegramGoldenMatchMessage(slate.tip, { dayOffset: targetOffset, betId: tracked.betId })}\n\n✅ <i>ซิงค์ข้อมูลรอบ +${targetOffset} วัน (${slate.matches.filter((m) => !m.id.startsWith('needs-live-sync-')).length} คู่) ลงระบบกลางแล้ว</i>`;
     }
   } else if (actionKey === 'random') {
     const activeOffset = getEffectiveSyncedDayOffset();
@@ -8090,9 +8663,14 @@ async function executeTelegramAction(
       currentCorrectScoreTip = updatedTip;
       currentAccumulator.correctScoreTip = updatedTip;
     }
+    const tracked = createBetTrackRecordFromTip(updatedTip, {
+      dateKey: slate.thaiInfo.dateKey,
+      sourceType: updatedTip.betConstructor?.isOcrSource ? 'OCR_SCREENSHOT' : 'SCHEDULE',
+    });
+    trackBetId = tracked.betId;
     savePersistedState();
     await flushKVSave();
-    replyHtml = formatTelegramGoldenMatchMessage(updatedTip, { dayOffset: activeOffset });
+    replyHtml = formatTelegramGoldenMatchMessage(updatedTip, { dayOffset: activeOffset, betId: tracked.betId });
   } else if (actionKey === 'sync') {
     await sendTelegramInteractiveMessage(
       targetChatId,
@@ -8113,13 +8691,18 @@ async function executeTelegramAction(
     });
     const nextCount = nextSlate.pool.filter((m) => !m.id.startsWith('needs-live-sync-')).length;
     const todayCount = slate.pool.filter((m) => !m.id.startsWith('needs-live-sync-')).length;
-    replyHtml = `${formatTelegramGoldenMatchMessage(slate.tip, { dayOffset: 0 })}\n\n🔄 <b>ซิงค์ตารางจริงล่าสุดแล้ว:</b> วันนี้ ${todayCount} คู่ · รอบต่อไป ${nextCount} คู่`;
+    const tracked = createBetTrackRecordFromTip(slate.tip, {
+      dateKey: slate.thaiInfo.dateKey,
+      sourceType: 'SCHEDULE',
+    });
+    trackBetId = tracked.betId;
+    replyHtml = `${formatTelegramGoldenMatchMessage(slate.tip, { dayOffset: 0, betId: tracked.betId })}\n\n🔄 <b>ซิงค์ตารางจริงล่าสุดแล้ว:</b> วันนี้ ${todayCount} คู่ · รอบต่อไป ${nextCount} คู่`;
   } else if (actionKey === 'list') {
     const [todaySlate, nextSlate] = await Promise.all([resolveSlateForDayOffset(0), resolveSlateForDayOffset(1)]);
     replyHtml = formatTelegramScheduleOverviewHtml(todaySlate, nextSlate);
   }
 
-  const sent = await sendTelegramInteractiveMessage(targetChatId, replyHtml, true, keyboardMode);
+  const sent = await sendTelegramInteractiveMessage(targetChatId, replyHtml, true, keyboardMode, trackBetId);
   return { ok: sent.ok, replyHtml };
 }
 
@@ -8141,13 +8724,79 @@ async function handleTelegramIncomingUpdate(update: any): Promise<{ handled: boo
     const cq = update.callback_query;
     const data = String(cq.data || '');
     const chatId = cq.message?.chat?.id || creds.chatId;
-    if (creds.botToken && cq.id) {
-      await fetch(`https://api.telegram.org/bot${creds.botToken}/answerCallbackQuery`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ callback_query_id: cq.id, text: 'กำลังประมวลผลโพย KickAI...' }),
-      }).catch(() => null);
+
+    const answerCallback = async (toastText: string) => {
+      if (creds.botToken && cq.id) {
+        await fetch(`https://api.telegram.org/bot${creds.botToken}/answerCallbackQuery`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ callback_query_id: cq.id, text: toastText }),
+        }).catch(() => null);
+      }
+    };
+
+    const trackMatch = data.match(/^track_(win|loss|void)_([A-Za-z0-9_-]+)$/i);
+    if (trackMatch) {
+      const actionVerb = trackMatch[1].toUpperCase() as Exclude<BetTrackStatus, 'PENDING'>;
+      const betId = trackMatch[2];
+      if (!chatId) return { handled: false };
+      if (HAS_KV_STORE) {
+        await refreshLatestStateFromKVForAlbum();
+      }
+      const settled = settleBetTrackRecord(betId, actionVerb);
+
+      if (!settled.ok) {
+        if (settled.alreadySettled && settled.record) {
+          await answerCallback(`โพย ${betId} บันทึกผลเป็น ${settled.record.status} ไปแล้วครับ`);
+          if (cq.message?.message_id) {
+            await editTelegramTrackedSlipMessage(
+              chatId,
+              cq.message.message_id,
+              settled.record,
+              cq.message?.text
+            );
+          }
+          return { handled: true, action: 'track_duplicate_ignored' };
+        }
+        await answerCallback(`ไม่พบข้อมูลโพยรหัส ${betId} ในระบบ`);
+        return { handled: true, action: 'track_not_found' };
+      }
+
+      const rec = settled.record!;
+      savePersistedState();
+      await flushKVSave();
+
+      const ackMsg =
+        actionVerb === 'WIN'
+          ? `✅ บันทึกเข้า @${rec.odds.toFixed(2)} (+${rec.profitUnits.toFixed(2)} หน่วย)`
+          : actionVerb === 'LOSS'
+          ? `❌ บันทึกหลุด (-1.00 หน่วย)`
+          : `➖ บันทึกยก/คืนทุน (0.00 หน่วย)`;
+      await answerCallback(ackMsg);
+
+      let edited = false;
+      if (cq.message?.message_id) {
+        edited = await editTelegramTrackedSlipMessage(
+          chatId,
+          cq.message.message_id,
+          rec,
+          cq.message?.text
+        );
+      }
+      if (!edited) {
+        await sendTelegramInteractiveMessage(
+          chatId,
+          `📌 <b>บันทึกผลโพย ${escapeTelegramHtml(betId)} สำเร็จ!</b>\n• <b>คู่:</b> ${escapeTelegramHtml(
+            rec.matchupSummary
+          )}\n• <b>ตลาด:</b> ${escapeTelegramHtml(rec.marketLabelThai)} (@${rec.odds.toFixed(2)})${buildBetTrackSettlementFooterHtml(rec)}`,
+          true,
+          'SETTLED_SLIP'
+        );
+      }
+      return { handled: true, action: `track_${actionVerb.toLowerCase()}` };
     }
+
+    await answerCallback('กำลังประมวลผลโพย KickAI...');
     if (!chatId) return { handled: false };
 
     if (data.startsWith('kickai:minodds:')) {
@@ -8187,7 +8836,7 @@ async function handleTelegramIncomingUpdate(update: any): Promise<{ handled: boo
 
     const actionMap: Record<
       string,
-      'today' | 'nextday' | 'day2' | 'random' | 'sync' | 'list' | 'menu' | 'filter' | 'syncweb' | 'reanalyze_ocr' | 'clear_ocr'
+      'today' | 'nextday' | 'day2' | 'random' | 'sync' | 'list' | 'menu' | 'filter' | 'stats' | 'syncweb' | 'reanalyze_ocr' | 'clear_ocr'
     > = {
       'kickai:today': 'today',
       'kickai:nextday': 'nextday',
@@ -8197,6 +8846,7 @@ async function handleTelegramIncomingUpdate(update: any): Promise<{ handled: boo
       'kickai:list': 'list',
       'kickai:menu': 'menu',
       'kickai:filter': 'filter',
+      'kickai:stats': 'stats',
       'kickai:syncweb': 'syncweb',
       'kickai:reanalyze_ocr': 'reanalyze_ocr',
       'kickai:clear_ocr': 'clear_ocr',
@@ -8286,6 +8936,10 @@ async function handleTelegramIncomingUpdate(update: any): Promise<{ handled: boo
   if (/^(\/start|\/menu|\/help|เมนู|คำสั่ง)/i.test(lower)) {
     await executeTelegramAction('menu', chatId);
     return { handled: true, action: 'menu' };
+  }
+  if (/^(\/stats|สถิติเข้าหลุด|ดูสถิติ|สถิติ|ผลกำไร|roi)/i.test(lower)) {
+    await executeTelegramAction('stats', chatId);
+    return { handled: true, action: 'stats' };
   }
   if (/^(\/filter|ตัวกรอง|ตั้งค่าตัวกรอง)/i.test(lower)) {
     await executeTelegramAction('filter', chatId);
@@ -8395,12 +9049,18 @@ async function handleTelegramIncomingUpdate(update: any): Promise<{ handled: boo
           currentCorrectScoreTip = updatedTip;
           currentAccumulator.correctScoreTip = updatedTip;
         }
+        const tracked = createBetTrackRecordFromTip(updatedTip, {
+          dateKey: slate.thaiInfo.dateKey,
+          sourceType: updatedTip.betConstructor?.isOcrSource ? 'OCR_SCREENSHOT' : 'SCHEDULE',
+        });
         savePersistedState();
         await flushKVSave();
         await sendTelegramInteractiveMessage(
           chatId,
-          formatTelegramGoldenMatchMessage(updatedTip, { dayOffset: activeOffset }),
-          true
+          formatTelegramGoldenMatchMessage(updatedTip, { dayOffset: activeOffset, betId: tracked.betId }),
+          true,
+          'MAIN',
+          tracked.betId
         );
         return { handled: true, action: 'odds_override' };
       }
@@ -8449,6 +9109,7 @@ async function registerTelegramBotCommands(): Promise<void> {
         { command: 'today', description: 'ดึงคู่แข่งวันนี้ + ตัวสร้างเดิมพัน' },
         { command: 'next', description: 'โหลดข้อมูลรอบถัดไป (+1 วัน)' },
         { command: 'next2', description: 'โหลดข้อมูลรอบมะรืน (+2 วัน)' },
+        { command: 'stats', description: 'ดูสถิติเข้า-หลุดรายสัปดาห์ & ROI' },
         { command: 'random', description: 'สุ่มคัดคู่เด่น 1xBet ใหม่' },
         { command: 'clear', description: 'ล้างข้อมูลคู่แข่งขันจากการสแกนรูป' },
         { command: 'filter', description: 'ตั้งค่าตัวกรอง Min Odds & 6 ลีกหลัก' },
