@@ -1,6 +1,6 @@
 import React from 'react';
 import { ArrowDown, Clock, ShieldCheck, Dices, Layers, CheckCircle2, Tv, CalendarDays, Download, RefreshCw } from 'lucide-react';
-import { AccumulatorTicket, CorrectScoreTip } from '../types';
+import { AccumulatorTicket, ActiveSyncedRoundInfo, BetConstructorFilterConfig, CorrectScoreTip, SupportedDayOffset } from '../types';
 
 interface HeroBannerProps {
   accumulator: AccumulatorTicket;
@@ -10,10 +10,12 @@ interface HeroBannerProps {
   onOpenLive?: () => void;
   onRandomPick?: () => void;
   isRandomPicking?: boolean;
-  dayOffset?: 0 | 1;
+  dayOffset?: SupportedDayOffset;
+  activeSyncedRound?: ActiveSyncedRoundInfo | null;
   isSwitchingDay?: boolean;
-  onSwitchDay?: (dayOffset: 0 | 1) => Promise<void> | void;
+  onSwitchDay?: (dayOffset: SupportedDayOffset) => Promise<void> | void;
   onDownloadSlip?: () => void;
+  constructorFilter?: BetConstructorFilterConfig;
 }
 
 export const HeroBanner: React.FC<HeroBannerProps> = ({
@@ -25,9 +27,11 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   onRandomPick,
   isRandomPicking = false,
   dayOffset = 0,
+  activeSyncedRound,
   isSwitchingDay = false,
   onSwitchDay,
   onDownloadSlip,
+  constructorFilter,
 }) => {
   const tip = correctScoreTip || accumulator.correctScoreTip;
   const match = tip?.selectedMatch;
@@ -57,9 +61,17 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
             <div className="flex items-center gap-2 text-xs font-medium text-slate-400 flex-wrap">
               <span className="text-emerald-400 font-semibold">ตารางแข่งจริง 100%</span>
               <span aria-hidden="true">·</span>
-              <span className="text-cyan-300 font-semibold">1xBet ตัวสร้างเดิมพัน (ทีม 1 VS ทีม 2)</span>
+              <span className="text-cyan-300 font-semibold">
+                ค่าน้ำ ≥ @{(bc?.minOddsApplied ?? constructorFilter?.minOdds ?? 1.70).toFixed(2)}
+              </span>
               <span aria-hidden="true">·</span>
-              <span className="text-sky-300">Telegram 06:30 น. (Vercel Cron)</span>
+              <span className="text-amber-300">
+                {(bc?.majorLeaguesOnlyApplied ?? constructorFilter?.majorLeaguesOnly ?? true)
+                  ? 'เฉพาะ 6 ลีกหลัก'
+                  : 'เปิดดูทุกลีก'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="text-sky-300">Telegram Two-Way + Vercel Cron</span>
             </div>
 
             <h1 className="text-3xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight text-white leading-[1.12]">
@@ -86,10 +98,10 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
 
               {onSwitchDay && (
                 <button
-                  onClick={() => onSwitchDay(dayOffset === 0 ? 1 : 0)}
+                  onClick={() => onSwitchDay(dayOffset === 0 ? 1 : dayOffset === 1 ? 2 : 0)}
                   disabled={isSwitchingDay}
                   className={`inline-flex items-center gap-2 px-4 py-2.5 text-sm font-bold rounded-lg transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
-                    dayOffset === 1
+                    dayOffset > 0
                       ? 'bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/40'
                       : 'bg-amber-400 hover:bg-amber-300 text-slate-950'
                   }`}
@@ -102,8 +114,10 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
                   <span>
                     {isSwitchingDay
                       ? 'กำลังโหลดรอบ...'
-                      : dayOffset === 1
+                      : dayOffset === 2
                       ? 'กลับมาดูรอบวันนี้'
+                      : dayOffset === 1
+                      ? 'ดูรอบมะรืน (+2 วัน)'
                       : 'โหลดข้อมูลรอบต่อไป (+1 วัน)'}
                   </span>
                 </button>
@@ -164,10 +178,15 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
                   </div>
                   <div>
                     <h2 className="text-sm font-bold text-white">
-                      {dayOffset === 1 ? 'โพยเอก ตัวสร้างเดิมพัน รอบถัดไป (+1 วัน)' : 'โพยเอก ตัวสร้างเดิมพัน วันนี้'}
+                      {dayOffset === 2
+                        ? 'โพยเอก ตัวสร้างเดิมพัน รอบมะรืน (+2 วัน)'
+                        : dayOffset === 1
+                        ? 'โพยเอก ตัวสร้างเดิมพัน รอบถัดไป (+1 วัน)'
+                        : 'โพยเอก ตัวสร้างเดิมพัน วันนี้'}
                     </h2>
                     <p className="text-[11px] text-slate-400">
                       {bc && bc.isValid ? bc.presetLabelThai : '1xBet Bet Constructor · ทีม 1 vs ทีม 2'}
+                      {activeSyncedRound?.lastSyncedBy === 'TELEGRAM' ? ' · ซิงค์ล่าสุดจาก Telegram' : ''}
                     </p>
                   </div>
                 </div>
@@ -224,6 +243,13 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
                     </div>
                   </div>
 
+                  {bc.selectionReasonThai && (
+                    <div className="p-2.5 rounded-xl bg-slate-950/90 border border-emerald-500/25 text-[11px] text-slate-300 leading-relaxed">
+                      <span className="font-bold text-emerald-300">เหตุผลคัดคู่: </span>
+                      {bc.selectionReasonThai}
+                    </div>
+                  )}
+
                   {/* Primary Market Strip */}
                   <div className="flex items-center justify-between p-3.5 rounded-xl bg-slate-950 border border-slate-800">
                     <div className="min-w-0">
@@ -237,15 +263,17 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
                       <div className="text-[11px] text-slate-300 mt-0.5 tabular-nums">
                         xG รวม {bc.team1TotalXg.toFixed(2)} vs {bc.team2TotalXg.toFixed(2)} · โอกาสเข้า{' '}
                         <strong className="text-emerald-300">{bc.primaryMarket.probability}%</strong>
-                        {(bc.primaryMarket.isLowYieldWarning || bc.primaryMarket.odds < 1.38) && (
-                          <span className="ml-1.5 text-rose-400 font-semibold">· ค่าน้ำต่ำ</span>
+                        {(bc.primaryMarket.isSkippedByMinOdds || bc.primaryMarket.odds < (bc.minOddsApplied ?? 1.70)) && (
+                          <span className="ml-1.5 text-rose-400 font-semibold">
+                            · ต่ำกว่าเกณฑ์ @{(bc.minOddsApplied ?? 1.70).toFixed(2)}
+                          </span>
                         )}
                       </div>
                     </div>
                     <div className="text-right shrink-0 pl-2">
                       <div
                         className={`text-2xl font-black font-mono tabular-nums ${
-                          bc.primaryMarket.isLowYieldWarning || bc.primaryMarket.odds < 1.38
+                          bc.primaryMarket.isSkippedByMinOdds || bc.primaryMarket.odds < (bc.minOddsApplied ?? 1.70)
                             ? 'text-amber-300'
                             : 'text-emerald-400'
                         }`}

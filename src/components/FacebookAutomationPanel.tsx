@@ -42,6 +42,8 @@ import {
   FacebookConfig,
   PostLog,
   CorrectScoreTip,
+  ServerEnvStatus,
+  SupportedDayOffset,
   TelegramNotificationConfig,
   TelegramNotificationLog,
   TelegramDiagnostics
@@ -57,8 +59,8 @@ interface FacebookAutomationPanelProps {
   onResetStatus: () => void;
   onAdjustKickoff: (hours: number) => void;
   isPosting: boolean;
-  dayOffset?: 0 | 1;
-  onSwitchDay?: (dayOffset: 0 | 1) => Promise<void> | void;
+  dayOffset?: SupportedDayOffset;
+  onSwitchDay?: (dayOffset: SupportedDayOffset) => Promise<void> | void;
   isSwitchingDay?: boolean;
 }
 
@@ -115,6 +117,7 @@ export const FacebookAutomationPanel: React.FC<FacebookAutomationPanelProps> = (
 
   // Telegram Bot 06:30 AM Thai Time Golden HDP Notification state
   const [telegramConfig, setTelegramConfig] = useState<TelegramNotificationConfig | null>(null);
+  const [serverEnvStatus, setServerEnvStatus] = useState<ServerEnvStatus | null>(null);
   const [telegramLogs, setTelegramLogs] = useState<TelegramNotificationLog[]>([]);
   const [telegramDiagnostics, setTelegramDiagnostics] = useState<TelegramDiagnostics | null>(null);
   const [telegramPreview, setTelegramPreview] = useState<string>('');
@@ -132,15 +135,25 @@ export const FacebookAutomationPanel: React.FC<FacebookAutomationPanelProps> = (
   const [diagnoseBotDetail, setDiagnoseBotDetail] = useState<string | null>(null);
   const [telegramBannerMsg, setTelegramBannerMsg] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   const [telegramPreviewCopied, setTelegramPreviewCopied] = useState<boolean>(false);
+  const [webhookCopied, setWebhookCopied] = useState<boolean>(false);
 
   const pingUrl = typeof window !== 'undefined' ? `${window.location.origin}/api/cron` : '/api/cron';
+  const currentOrigin =
+    typeof window !== 'undefined' &&
+    !window.location.hostname.includes('localhost') &&
+    !window.location.hostname.includes('127.0.0.1')
+      ? window.location.origin
+      : 'https://<YOUR_VERCEL_DOMAIN>';
+  const permanentWebhookUrl = `${currentOrigin}/api/telegram-webhook`;
+  const telegramSetWebhookTemplate = `https://api.telegram.org/bot<TOKEN>/setWebhook?url=${permanentWebhookUrl}`;
 
-  const fetchTelegramConfig = async (targetOffset: 0 | 1 = dayOffset) => {
+  const fetchTelegramConfig = async (targetOffset: SupportedDayOffset = dayOffset) => {
     try {
       const res = await fetch(`/api/telegram/config?dayOffset=${targetOffset}`);
       const data = await res.json();
       if (data.success && data.config) {
         setTelegramConfig(data.config);
+        if (data.envStatus) setServerEnvStatus(data.envStatus);
         setTelegramLogs(data.logs || []);
         if (data.diagnostics) setTelegramDiagnostics(data.diagnostics);
         setTelegramPreview(data.messagePreview || '');
@@ -259,7 +272,7 @@ export const FacebookAutomationPanel: React.FC<FacebookAutomationPanelProps> = (
     }
   };
 
-  const handleSendTelegramNow = async (overrideDayOffset?: 0 | 1) => {
+  const handleSendTelegramNow = async (overrideDayOffset?: SupportedDayOffset) => {
     const targetOffset = overrideDayOffset ?? dayOffset;
     try {
       setIsSendingTelegram(true);
@@ -271,6 +284,7 @@ export const FacebookAutomationPanel: React.FC<FacebookAutomationPanelProps> = (
       const data = await res.json();
       if (data.logs) setTelegramLogs(data.logs);
       if (data.config) setTelegramConfig(data.config);
+      if (data.envStatus) setServerEnvStatus(data.envStatus);
       if (data.diagnostics) setTelegramDiagnostics(data.diagnostics);
       await fetchRenderStatus();
       showTelegramAlert(data.message || 'ส่งโพยเข้า Telegram เรียบร้อย!', data.success ? 'success' : 'error');
@@ -530,7 +544,16 @@ ${config.hashtags.join(' ')}`;
                     dayOffset === 1 ? 'bg-amber-400 text-slate-950' : 'text-amber-300 hover:bg-slate-900'
                   }`}
                 >
-                  วันถัดไป (+1 วัน)
+                  +1 วัน
+                </button>
+                <button
+                  onClick={() => onSwitchDay(2)}
+                  disabled={isSwitchingDay}
+                  className={`px-2.5 py-1.5 rounded text-xs font-bold cursor-pointer ${
+                    dayOffset === 2 ? 'bg-cyan-400 text-slate-950' : 'text-cyan-300 hover:bg-slate-900'
+                  }`}
+                >
+                  +2 วัน
                 </button>
               </div>
             )}
@@ -674,24 +697,42 @@ ${config.hashtags.join(' ')}`;
             <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 text-[11px] text-slate-300 space-y-1.5">
               <div className="font-bold text-emerald-300 flex items-center gap-1.5">
                 <Zap className="w-3.5 h-3.5" />
-                <span>ปุ่มสั่งงานใน Telegram (ไม่ต้องสลับเข้าเว็บแอป)</span>
+                <span>ปุ่มสั่งงานใน Telegram Two-Way (ไม่ต้องเปิดหน้าเว็บแอป)</span>
               </div>
               <p className="text-slate-300 leading-relaxed">
-                ทุกข้อความที่ส่งเข้า Telegram จะมีปุ่มกดใต้โพยให้เลือกทันที: <b>📅 ดึงโพยวันนี้</b>, <b>⏭️ โหลดรอบต่อไป (+1 วัน)</b>, <b>🎲 สุ่มคู่เด่น 1xBet</b>, <b>🔄 ซิงค์ตารางจริงสด</b> และ <b>📋 ตารางวันนี้ + พรุ่งนี้</b><br />
-                หรือพิมพ์ส่งคู่ทีมในแชต Telegram ได้เลย เช่น <code className="bg-slate-900 px-1 rounded text-emerald-300">Napoli vs Girona</code> / <code className="bg-slate-900 px-1 rounded text-amber-300">/odds 1.82</code> แล้วแอปจะประมวลผลส่งกลับในแชตทันทีครับ
+                ทุกข้อความที่ส่งเข้า Telegram จะมีปุ่มกดใต้โพยให้เลือกทันที: <b>📅 ดึงคู่แข่งวันนี้</b>, <b>⏭️ โหลดข้อมูลรอบถัดไป (+1 วัน)</b>, <b>🎲 สุ่มคู่เด่น 1xBet</b>, <b>⚙️ ตั้งค่าตัวกรอง</b> (Min Odds ≥ 1.70 / 6 ลีกหลัก), <b>🔄 ซิงค์ตารางจริงสด</b> และ <b>📋 ตารางวันนี้ + พรุ่งนี้</b><br />
+                หรือพิมพ์ส่งคู่ทีมในแชต Telegram ได้เลย เช่น <code className="bg-slate-900 px-1 rounded text-emerald-300">Napoli vs Girona</code> · <code className="bg-slate-900 px-1 rounded text-cyan-300">/minodds 1.70</code> · <code className="bg-slate-900 px-1 rounded text-amber-300">/leagues all</code>
               </p>
             </div>
 
-            <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 text-[11px] text-slate-300 space-y-1.5">
-              <div className="font-bold text-sky-300 flex items-center gap-1.5">
-                <HelpCircle className="w-3.5 h-3.5" />
-                <span>วิธีตั้งค่า Telegram Bot ถาวรบน Vercel</span>
+            <div className="p-3.5 rounded-xl bg-sky-950/30 border border-sky-500/40 text-[11px] text-slate-300 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-bold text-sky-300 flex items-center gap-1.5">
+                  <Webhook className="w-3.5 h-3.5" />
+                  <span>คู่มือตั้งค่า Webhook ถาวร (Two-Way Telegram 24 ชม.)</span>
+                </div>
+                <button
+                  onClick={() => {
+                    navigator.clipboard.writeText(telegramSetWebhookTemplate);
+                    setWebhookCopied(true);
+                    setTimeout(() => setWebhookCopied(false), 2500);
+                  }}
+                  className="px-2 py-1 rounded bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 border border-sky-400/40 font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  {webhookCopied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                  <span>{webhookCopied ? 'คัดลอกแล้ว' : 'คัดลอกลิงก์ Webhook'}</span>
+                </button>
               </div>
-              <p className="text-slate-400 leading-relaxed">
-                1) ทัก <span className="text-sky-300 font-mono font-bold">@BotFather</span> ใน Telegram พิมพ์ <code className="bg-slate-900 px-1 rounded text-emerald-300">/newbot</code> เพื่อรับ <b>Bot Token</b><br />
-                2) ทัก <span className="text-sky-300 font-mono font-bold">@userinfobot</span> หรือ <span className="text-sky-300 font-mono">@getidsbot</span> เพื่อดูเลขกลุ่ม (<code className="bg-slate-900 px-1 rounded">-100...</code>)<br />
-                3) แนะนำใส่ใน Vercel Environment Variables (<code className="text-emerald-300">TELEGRAM_BOT_TOKEN</code>, <code className="text-emerald-300">TELEGRAM_CHAT_ID</code>) และกดปุ่ม <b>ส่งแผงปุ่มสั่งงานเข้า Telegram</b> บนโดเมน Vercel เพื่อผูก Webhook ถาวร
+              <p className="text-slate-300 leading-relaxed">
+                1) Deploy โปรเจกต์ขึ้น Vercel แล้วใส่ ENV <code className="text-emerald-300">TELEGRAM_BOT_TOKEN</code> และ <code className="text-emerald-300">TELEGRAM_CHAT_ID</code><br />
+                2) กดปุ่ม <strong className="text-emerald-300">&quot;🤖 ส่งแผงปุ่มสั่งงานเข้า Telegram&quot;</strong> ด้านบน หรือนำ URL ด้านล่างไปแทน <code className="text-amber-300">&lt;TOKEN&gt;</code> แล้วเปิดในเบราว์เซอร์เพียงครั้งเดียว:
               </p>
+              <div className="p-2 rounded-lg bg-slate-950 border border-slate-800 font-mono text-[10px] text-emerald-300 break-all select-all">
+                {telegramSetWebhookTemplate}
+              </div>
+              <div className="text-[10px] text-slate-400">
+                Endpoint: <code className="text-sky-300">/api/telegram-webhook</code> · Daily Cron: <code className="text-sky-300">/api/cron-daily</code> (06:30 น.)
+              </div>
             </div>
           </div>
 
@@ -734,19 +775,50 @@ ${config.hashtags.join(' ')}`;
                 </div>
               </div>
 
+              {serverEnvStatus && (
+                <div className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 space-y-1.5 text-[11px]">
+                  <div className="font-semibold text-emerald-300 flex items-center justify-between">
+                    <span>ตัวแปรระบบฝั่งเซิร์ฟเวอร์ (process.env)</span>
+                    <span className="text-[10px] font-mono text-slate-400">Priority: ENV &gt; Local Test</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 font-mono text-[10px]">
+                    <span className={`px-2 py-0.5 rounded border ${serverEnvStatus.hasEnvBotToken ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300' : 'bg-slate-950 border-slate-800 text-slate-400'}`}>
+                      TELEGRAM_BOT_TOKEN: {serverEnvStatus.hasEnvBotToken ? `ENV (${serverEnvStatus.botTokenMasked || 'OK'})` : 'Manual'}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded border ${serverEnvStatus.hasEnvChatId ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300' : 'bg-slate-950 border-slate-800 text-slate-400'}`}>
+                      TELEGRAM_CHAT_ID: {serverEnvStatus.hasEnvChatId ? 'ENV OK' : 'Manual'}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded border ${serverEnvStatus.hasEnvGeminiKey ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300' : 'bg-slate-950 border-slate-800 text-slate-400'}`}>
+                      GEMINI_API_KEY: {serverEnvStatus.hasEnvGeminiKey ? 'ENV OK' : 'Optional'}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded border ${serverEnvStatus.hasEnvFootballApiKey ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300' : 'bg-slate-950 border-slate-800 text-slate-400'}`}>
+                      FOOTBALL_API_KEY: {serverEnvStatus.hasEnvFootballApiKey ? 'ENV OK' : 'ESPN Free Feed'}
+                    </span>
+                  </div>
+                </div>
+              )}
+
               <div>
-                <label className="block text-slate-300 font-medium mb-1">Telegram Bot Token (จาก @BotFather):</label>
+                <label className="block text-slate-300 font-medium mb-1">
+                  Telegram Bot Token (กรอกทดสอบชั่วคราว — หากตั้ง Vercel ENV แล้วไม่ต้องกรอก):
+                </label>
                 <input
                   type="password"
                   value={telegramBotToken}
                   onChange={(e) => setTelegramBotToken(e.target.value)}
-                  placeholder="เช่น 7412345678:AAF... (ตั้งเป็น ENV TELEGRAM_BOT_TOKEN บน Vercel)"
+                  placeholder={
+                    serverEnvStatus?.hasEnvBotToken
+                      ? `ใช้ค่า TELEGRAM_BOT_TOKEN จาก Vercel ENV แล้ว (${serverEnvStatus.botTokenMasked || '••••'})`
+                      : 'เช่น 7412345678:AAF... (ตั้งเป็น ENV TELEGRAM_BOT_TOKEN บน Vercel)'
+                  }
                   className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-white font-mono focus:outline-none focus:border-sky-500"
                 />
               </div>
 
               <div>
-                <label className="block text-slate-300 font-medium mb-1">Telegram Chat ID / Group ID / Channel:</label>
+                <label className="block text-slate-300 font-medium mb-1">
+                  Telegram Chat ID / Group ID / Channel (กรอกทดสอบ หรือใช้ TELEGRAM_CHAT_ID จาก ENV):
+                </label>
                 <input
                   type="text"
                   value={telegramChatId}

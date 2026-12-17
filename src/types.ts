@@ -114,6 +114,11 @@ export interface BetBuilderPresets {
 }
 
 // --- 1XBET BET CONSTRUCTOR (ตัวสร้างเดิมพัน: ทีม 1 VS ทีม 2) ---
+export interface BetConstructorFilterConfig {
+  minOdds: number;
+  majorLeaguesOnly: boolean;
+}
+
 export interface BetConstructorTeamSlot {
   slotId: string;
   matchId: string;
@@ -121,10 +126,15 @@ export interface BetConstructorTeamSlot {
   opponentName: string;
   side: 'HOME' | 'AWAY';
   league: string;
+  leagueSlug?: string;
+  isMajorLeague?: boolean;
   leagueFlag: string;
   kickOffTime: string;
   expectedGoals: number;
   teamWinOdds: number;
+  impliedWinProb?: number;
+  impliedScoreProb?: number;
+  hdpSpreadAbs?: number;
   form: string[];
 }
 
@@ -140,6 +150,7 @@ export interface BetConstructorMarketOption {
   edgePercent: number;
   isRecommended?: boolean;
   isLowYieldWarning?: boolean;
+  isSkippedByMinOdds?: boolean;
 }
 
 export type BetConstructorPresetKey = '1V1_DUEL' | '2V2_SUPER98' | '3V3_FORTRESS' | 'CUSTOM';
@@ -159,6 +170,11 @@ export interface BetConstructorEvaluation {
   isValid: boolean;
   howToPlace1xBetThai: string[];
   customOddsOverride?: number;
+  minOddsApplied?: number;
+  majorLeaguesOnlyApplied?: boolean;
+  usedSecondaryLeagueFallback?: boolean;
+  selectionReasonThai?: string;
+  skippedAllByMinOdds?: boolean;
 }
 
 export interface BetConstructorPresets {
@@ -183,6 +199,8 @@ export interface PastMatchAudit {
 export interface MatchFixture {
   id: string;
   league: string;
+  leagueSlug?: string;
+  isMajorLeague?: boolean;
   leagueFlag: string;
   homeTeam: string;
   awayTeam: string;
@@ -433,6 +451,27 @@ export interface TelegramDiagnostics {
   lastErrorDetail?: string;
   reasonThai: string;
   actionStepsThai: string[];
+}
+
+export type SupportedDayOffset = 0 | 1 | 2;
+
+export interface ActiveSyncedRoundInfo {
+  activeDayOffset: SupportedDayOffset;
+  activeDateKey: string;
+  lastSyncedAt: string;
+  lastSyncedBy: 'TELEGRAM' | 'WEB' | 'CRON';
+  summaryLabelThai?: string;
+}
+
+export interface ServerEnvStatus {
+  hasEnvBotToken: boolean;
+  hasEnvChatId: boolean;
+  hasEnvWebhookUrl: boolean;
+  hasEnvGeminiKey: boolean;
+  hasEnvFootballApiKey: boolean;
+  hasKvStore: boolean;
+  botTokenMasked?: string;
+  chatIdDisplay?: string;
 }
 
 export interface TelegramNotificationConfig {

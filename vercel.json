@@ -14,7 +14,7 @@
       "schedule": "0 23 * * *"
     },
     {
-      "path": "/api/cron?source=VERCEL_CRON_0630",
+      "path": "/api/cron-daily",
       "schedule": "30 23 * * *"
     }
   ],

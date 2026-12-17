@@ -13,9 +13,11 @@ import { PerformanceAudit } from './components/PerformanceAudit';
 import { LiveSportsChannel } from './components/LiveSportsChannel';
 import {
   AccumulatorTicket,
+  ActiveSyncedRoundInfo,
   BetBuilderEvaluation,
   BetBuilderPresetKey,
   BetConstructorEvaluation,
+  BetConstructorFilterConfig,
   BetConstructorPresetKey,
   FacebookConfig,
   MatchFixture,
@@ -24,6 +26,7 @@ import {
   PastMatchAudit,
   MonthlyMarketComparisonData,
   RandomPickOneXBetCriteria,
+  SupportedDayOffset,
   TelegramDiagnostics,
 } from './types';
 import { CheckCircle2, AlertCircle, RefreshCw, BellRing, Send, Settings, AlertTriangle } from 'lucide-react';
@@ -47,8 +50,13 @@ export default function App() {
     }
   });
   const [isSendingTelegramBanner, setIsSendingTelegramBanner] = useState<boolean>(false);
-  const [selectedDayOffset, setSelectedDayOffset] = useState<0 | 1>(0);
+  const [selectedDayOffset, setSelectedDayOffset] = useState<SupportedDayOffset>(0);
+  const [activeSyncedRound, setActiveSyncedRound] = useState<ActiveSyncedRoundInfo | null>(null);
   const [isSwitchingDay, setIsSwitchingDay] = useState<boolean>(false);
+  const [constructorFilter, setConstructorFilter] = useState<BetConstructorFilterConfig>({
+    minOdds: 1.70,
+    majorLeaguesOnly: true,
+  });
   const [activeThaiDateInfo, setActiveThaiDateInfo] = useState<{
     dateKey: string;
     fullThaiDateString: string;
@@ -119,7 +127,7 @@ export default function App() {
     }
   };
 
-  const handleQuickSendTelegramFromBanner = async (overrideDayOffset?: 0 | 1): Promise<boolean> => {
+  const handleQuickSendTelegramFromBanner = async (overrideDayOffset?: SupportedDayOffset): Promise<boolean> => {
     const targetDayOffset = overrideDayOffset ?? selectedDayOffset;
     try {
       setIsSendingTelegramBanner(true);
@@ -140,15 +148,16 @@ export default function App() {
     }
   };
 
-  // Initial fetch from backend (bounded with 12s timeout & clear error state)
-  const loadInitialData = async (dayOffsetOverride: 0 | 1 = selectedDayOffset) => {
+  // Initial fetch from backend (dayOffset='auto' picks up the latest round synced from Telegram or Web)
+  const loadInitialData = async (dayOffsetOverride?: SupportedDayOffset | 'auto') => {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 12000);
     try {
       setIsLoading(true);
       setLoadError(null);
+      const requestedOffset = dayOffsetOverride ?? 'auto';
       const [todayRes, fbRes] = await Promise.all([
-        fetch(`/api/football/today?dayOffset=${dayOffsetOverride}`, { signal: controller.signal }),
+        fetch(`/api/football/today?dayOffset=${requestedOffset}`, { signal: controller.signal }),
         fetch('/api/facebook/config', { signal: controller.signal }),
       ]);
 
@@ -167,12 +176,17 @@ export default function App() {
         throw new Error('ข้อมูล API ไม่สมบูรณ์ (ไม่พบ accumulator หรือ config จากเซิร์ฟเวอร์)');
       }
 
+      if (todayData.dayOffset === 0 || todayData.dayOffset === 1 || todayData.dayOffset === 2) {
+        setSelectedDayOffset(todayData.dayOffset);
+      }
+      if (todayData.activeSyncedRound) setActiveSyncedRound(todayData.activeSyncedRound);
       if (todayData.thaiDateInfo) setActiveThaiDateInfo(todayData.thaiDateInfo);
       if (todayData.tip) setCorrectScoreTip(todayData.tip);
       if (todayData.pool) setQualifiedPool(todayData.pool);
       if (todayData.accumulator) setAccumulator(todayData.accumulator);
       if (todayData.audits) setPastAudits(todayData.audits);
       if (todayData.marketComparison) setMarketComparison(todayData.marketComparison);
+      if (todayData.constructorFilter) setConstructorFilter(todayData.constructorFilter);
       if (todayData.telegramStatus?.diagnostics) setTelegramDiagnostics(todayData.telegramStatus.diagnostics);
       if (fbData.config) {
         setFbConfig(fbData.config);
@@ -193,15 +207,31 @@ export default function App() {
   };
 
   useEffect(() => {
-    loadInitialData();
+    loadInitialData('auto');
   }, []);
 
-  // Poll for background scheduler updates every 15 seconds (respecting active dayOffset)
+  // Poll for background updates & Telegram-triggered round sync every 15 seconds
   useEffect(() => {
     const timer = setInterval(async () => {
       try {
-        const res = await fetch(`/api/football/today?dayOffset=${selectedDayOffset}`);
+        const res = await fetch('/api/football/today?dayOffset=auto');
         const data = await res.json();
+        const incomingSync: ActiveSyncedRoundInfo | undefined = data.activeSyncedRound;
+        if (incomingSync) {
+          setActiveSyncedRound((prevSync) => {
+            if (
+              prevSync &&
+              incomingSync.lastSyncedAt !== prevSync.lastSyncedAt &&
+              incomingSync.lastSyncedBy === 'TELEGRAM'
+            ) {
+              showToast(`ซิงค์${incomingSync.summaryLabelThai || 'ข้อมูลรอบใหม่'}จาก Telegram เข้าหน้าเว็บอัตโนมัติแล้ว!`);
+            }
+            return incomingSync;
+          });
+        }
+        if (data.dayOffset === 0 || data.dayOffset === 1 || data.dayOffset === 2) {
+          setSelectedDayOffset(data.dayOffset);
+        }
         if (data.thaiDateInfo) setActiveThaiDateInfo(data.thaiDateInfo);
         if (data.tip) {
           setCorrectScoreTip((prev) => {
@@ -230,36 +260,43 @@ export default function App() {
         if (data.accumulator) setAccumulator(data.accumulator);
         if (data.audits) setPastAudits(data.audits);
         if (data.marketComparison) setMarketComparison(data.marketComparison);
+        if (data.constructorFilter) setConstructorFilter(data.constructorFilter);
       } catch {
         // silent background poll
       }
     }, 15000);
 
     return () => clearInterval(timer);
-  }, [browserNotifyEnabled, selectedDayOffset]);
+  }, [browserNotifyEnabled]);
 
-  // Switch between Today (0) and Next Day (+1)
-  const handleSwitchDay = async (targetOffset: 0 | 1) => {
+  // Switch between Today (0), Next Day (+1), and Day +2 (syncs central backend activeSyncedRound)
+  const handleSwitchDay = async (targetOffset: SupportedDayOffset) => {
     try {
       setIsSwitchingDay(true);
-      const res = await fetch(`/api/football/today?dayOffset=${targetOffset}`);
+      const res = await fetch(`/api/football/today?dayOffset=${targetOffset}&sync=1`);
       const data = await res.json();
       if (!res.ok || !data?.tip) {
         showToast('ไม่สามารถโหลดตารางแข่งขันของวันที่เลือกได้', 'error');
         return;
       }
       setSelectedDayOffset(targetOffset);
+      if (data.activeSyncedRound) setActiveSyncedRound(data.activeSyncedRound);
       if (data.thaiDateInfo) setActiveThaiDateInfo(data.thaiDateInfo);
       if (data.tip) setCorrectScoreTip(data.tip);
       if (data.pool) setQualifiedPool(data.pool);
       if (data.accumulator) setAccumulator(data.accumulator);
-      const label = data.thaiDateInfo?.fullThaiDateString || (targetOffset === 1 ? 'วันถัดไป' : 'วันนี้');
+      if (data.constructorFilter) setConstructorFilter(data.constructorFilter);
+      const label =
+        data.thaiDateInfo?.fullThaiDateString ||
+        (targetOffset === 2 ? 'มะรืน (+2 วัน)' : targetOffset === 1 ? 'วันถัดไป (+1 วัน)' : 'วันนี้');
       const validCount = Array.isArray(data.pool)
         ? data.pool.filter((m: MatchFixture) => !m.id.startsWith('needs-live-sync-')).length
         : 0;
       showToast(
-        targetOffset === 1
-          ? `สลับเป็นตารางวันถัดไป (${label}) — พบ ${validCount} คู่จริง`
+        targetOffset === 2
+          ? `สลับเป็นตารางมะรืน +2 วัน (${label}) — พบ ${validCount} คู่จริง`
+          : targetOffset === 1
+          ? `สลับเป็นตารางวันถัดไป +1 วัน (${label}) — พบ ${validCount} คู่จริง`
           : `กลับมาแสดงตารางวันนี้ (${label}) — พบ ${validCount} คู่จริง`
       );
     } catch (err) {
@@ -281,7 +318,7 @@ export default function App() {
     const lines: string[] = [
       `============================================================`,
       `KickAI · 1xBet ตัวสร้างเดิมพัน (Bet Constructor)`,
-      `รอบ: ${selectedDayOffset === 1 ? 'รอบถัดไป (+1 วัน)' : 'รอบวันนี้'} · ${dateLabel}`,
+      `รอบ: ${selectedDayOffset === 2 ? 'รอบมะรืน (+2 วัน)' : selectedDayOffset === 1 ? 'รอบถัดไป (+1 วัน)' : 'รอบวันนี้'} · ${dateLabel}`,
       `============================================================`,
       ``,
     ];
@@ -328,12 +365,14 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `kickai-1xbet-${selectedDayOffset === 1 ? 'nextday-' : ''}${dateKey}.txt`;
+    link.download = `kickai-1xbet-${selectedDayOffset === 2 ? 'day2-' : selectedDayOffset === 1 ? 'nextday-' : ''}${dateKey}.txt`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
-    showToast(`ดาวน์โหลดโพย ${selectedDayOffset === 1 ? 'รอบถัดไป (+1 วัน)' : 'รอบวันนี้'} (${dateKey}) สำเร็จ!`);
+    showToast(
+      `ดาวน์โหลดโพย ${selectedDayOffset === 2 ? 'รอบมะรืน (+2 วัน)' : selectedDayOffset === 1 ? 'รอบถัดไป (+1 วัน)' : 'รอบวันนี้'} (${dateKey}) สำเร็จ!`
+    );
   };
 
   // Randomly pick a match with factor convergence >98% & 1xBet Bet Builder synergy
@@ -463,6 +502,29 @@ export default function App() {
       console.error('Bet Constructor calculate error:', err);
       showToast('เกิดข้อผิดพลาดในการเชื่อมต่อคำนวณตัวสร้างเดิมพัน', 'error');
       return null;
+    }
+  };
+
+  const handleUpdateConstructorFilter = async (updates: Partial<BetConstructorFilterConfig>) => {
+    try {
+      const res = await fetch('/api/football/constructor-filter', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...updates, dayOffset: selectedDayOffset }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        showToast(data.error || 'ไม่สามารถอัปเดตตัวกรองได้', 'error');
+        return;
+      }
+      if (data.constructorFilter) setConstructorFilter(data.constructorFilter);
+      if (data.tip) setCorrectScoreTip(data.tip);
+      if (data.pool) setQualifiedPool(data.pool);
+      if (data.accumulator) setAccumulator(data.accumulator);
+      showToast(data.message || 'อัปเดตตัวกรองเรียบร้อย!');
+    } catch (err) {
+      console.error('Filter update error:', err);
+      showToast('เกิดข้อผิดพลาดในการอัปเดตตัวกรอง', 'error');
     }
   };
 
@@ -847,9 +909,11 @@ export default function App() {
         onRandomPick={handleRandomBestPick}
         isRandomPicking={isRandomPicking}
         dayOffset={selectedDayOffset}
+        activeSyncedRound={activeSyncedRound}
         isSwitchingDay={isSwitchingDay}
         onSwitchDay={handleSwitchDay}
         onDownloadSlip={handleDownloadRoundSlip}
+        constructorFilter={constructorFilter}
       />
 
       {/* Tab Content Areas */}
@@ -872,10 +936,13 @@ export default function App() {
             onUpdateHdpOdds={handleUpdateHdpOdds}
             onCalculateBetBuilder={handleCalculateBetBuilder}
             onCalculateBetConstructor={handleCalculateBetConstructor}
+            constructorFilter={constructorFilter}
+            onUpdateConstructorFilter={handleUpdateConstructorFilter}
             onSendToTelegram={() => handleQuickSendTelegramFromBanner()}
-            onSendNextDayToTelegram={() => handleQuickSendTelegramFromBanner(1)}
+            onSendNextDayToTelegram={() => handleQuickSendTelegramFromBanner(selectedDayOffset === 2 ? 2 : 1)}
             isSendingTelegram={isSendingTelegramBanner}
             dayOffset={selectedDayOffset}
+            activeSyncedRound={activeSyncedRound}
             isSwitchingDay={isSwitchingDay}
             activeDateLabel={activeThaiDateInfo?.fullThaiDateString}
             onSwitchDay={handleSwitchDay}

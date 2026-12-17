@@ -25,16 +25,19 @@ import {
 } from 'lucide-react';
 import {
   AccumulatorTicket,
+  ActiveSyncedRoundInfo,
   BetBuilderCategory,
   BetBuilderEvaluation,
   BetBuilderLeg,
   BetBuilderPresetKey,
   BetConstructorEvaluation,
+  BetConstructorFilterConfig,
   BetConstructorMarketOption,
   BetConstructorPresetKey,
   CorrectScoreTip,
   MatchFixture,
   PastMatchAudit,
+  SupportedDayOffset,
 } from '../types';
 
 interface BetBuilderWorkspaceProps {
@@ -75,13 +78,16 @@ interface BetBuilderWorkspaceProps {
     saveAsActive?: boolean,
     customMarketOdds?: number
   ) => Promise<BetConstructorEvaluation | null>;
+  constructorFilter?: BetConstructorFilterConfig;
+  onUpdateConstructorFilter?: (updates: Partial<BetConstructorFilterConfig>) => Promise<void>;
   onSendToTelegram: () => Promise<boolean | void>;
   onSendNextDayToTelegram: () => Promise<boolean | void>;
   isSendingTelegram: boolean;
-  dayOffset: 0 | 1;
+  dayOffset: SupportedDayOffset;
+  activeSyncedRound?: ActiveSyncedRoundInfo | null;
   isSwitchingDay: boolean;
   activeDateLabel?: string;
-  onSwitchDay: (dayOffset: 0 | 1) => Promise<void> | void;
+  onSwitchDay: (dayOffset: SupportedDayOffset) => Promise<void> | void;
   onDownloadSlip?: () => void;
   onNavigateToFacebook: () => void;
   onNavigateToLive: () => void;
@@ -161,10 +167,13 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
   onUpdateHdpOdds,
   onCalculateBetBuilder,
   onCalculateBetConstructor,
+  constructorFilter,
+  onUpdateConstructorFilter,
   onSendToTelegram,
   onSendNextDayToTelegram,
   isSendingTelegram,
   dayOffset,
+  activeSyncedRound,
   isSwitchingDay,
   activeDateLabel,
   onSwitchDay,
@@ -175,6 +184,21 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
 }) => {
   const tip = correctScoreTip || accumulator.correctScoreTip;
   const realMatches = qualifiedPool.filter((m) => !m.id.startsWith('needs-live-sync-'));
+  const isMajorMatchFn = (m: MatchFixture): boolean => {
+    if (m.id?.startsWith('custom-')) return true;
+    if (typeof m.isMajorLeague === 'boolean') return m.isMajorLeague;
+    if (m.leagueSlug) {
+      return ['uefa.champions', 'eng.1', 'esp.1', 'ita.1', 'ger.1', 'fra.1'].includes(m.leagueSlug);
+    }
+    return /^(UEFA Champions League|Premier League|La Liga|Serie A|Bundesliga|Ligue 1)\b/i.test(m.league || '');
+  };
+  const majorLeagueMatches = realMatches.filter(isMajorMatchFn);
+  const majorLeaguesOnly = constructorFilter?.majorLeaguesOnly ?? true;
+  const usedMajorFallback = majorLeaguesOnly && majorLeagueMatches.length < 2 && realMatches.length >= 2;
+  const visibleConstructorMatches =
+    majorLeaguesOnly && majorLeagueMatches.length >= 2 ? majorLeagueMatches : realMatches;
+  const activeMinOdds = constructorFilter?.minOdds ?? tip?.betConstructor?.minOddsApplied ?? 1.70;
+
   const activeMatch = tip?.selectedMatch || realMatches[0] || qualifiedPool[0] || accumulator.matches[0];
   const isNeedsLiveSync = Boolean(
     activeMatch?.id?.startsWith('needs-live-sync-') ||
@@ -211,6 +235,21 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
         ? serverConstructor.primaryMarket.odds.toFixed(2)
         : ''
   );
+  const [minOddsInput, setMinOddsInput] = useState<string>(() => (constructorFilter?.minOdds ?? 1.70).toFixed(2));
+  const [isUpdatingFilter, setIsUpdatingFilter] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (constructorFilter?.minOdds !== undefined) {
+      setMinOddsInput(constructorFilter.minOdds.toFixed(2));
+    }
+  }, [constructorFilter?.minOdds]);
+
+  const applyFilterUpdate = async (updates: Partial<BetConstructorFilterConfig>) => {
+    if (!onUpdateConstructorFilter) return;
+    setIsUpdatingFilter(true);
+    await onUpdateConstructorFilter(updates);
+    setIsUpdatingFilter(false);
+  };
 
   // --- SAME-GAME BET BUILDER STATE ---
   const catalog: BetBuilderLeg[] = tip?.betBuilderCatalog || activeMatch?.betBuilderCatalog || [];
@@ -622,13 +661,24 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
                   : '1xBet Bet Builder (สเต็ปในคู่เดียว)'}
               </span>
               <span aria-hidden="true">·</span>
-              <span className={dayOffset === 1 ? 'text-amber-300 font-semibold' : ''}>
+              <span className={dayOffset > 0 ? 'text-amber-300 font-semibold' : ''}>
                 {activeDateLabel || tip?.date || accumulator.date}
               </span>
               <span aria-hidden="true">·</span>
               <span className="font-mono text-slate-300 tabular-nums">
-                {dayOffset === 1 ? 'คู่วันถัดไป' : 'คู่แข่งจริงวันนี้'} {realMatches.length} คู่
+                {dayOffset === 2
+                  ? 'คู่วันมะรืน (+2 วัน)'
+                  : dayOffset === 1
+                  ? 'คู่วันถัดไป (+1 วัน)'
+                  : 'คู่แข่งจริงวันนี้'}{' '}
+                {realMatches.length} คู่
               </span>
+              {activeSyncedRound?.lastSyncedBy === 'TELEGRAM' && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-sky-300 font-semibold">ซิงค์จาก Telegram ล่าสุด</span>
+                </>
+              )}
             </div>
             <h2 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight">
               {workspaceMode === 'CONSTRUCTOR'
@@ -638,7 +688,7 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Day Switcher: Today vs Next Day (+1) */}
+            {/* Day Switcher: Today (0) / +1 วัน / +2 วัน */}
             <div className="inline-flex rounded-lg bg-slate-950 p-1 border border-slate-800">
               <button
                 onClick={() => onSwitchDay(0)}
@@ -662,7 +712,19 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
                 }`}
               >
                 <CalendarDays className="w-3.5 h-3.5" />
-                <span>{isSwitchingDay && dayOffset !== 1 ? 'กำลังโหลด...' : 'โหลดรอบต่อไป (+1 วัน)'}</span>
+                <span>{isSwitchingDay && dayOffset !== 1 ? 'กำลังโหลด...' : '+1 วัน'}</span>
+              </button>
+              <button
+                onClick={() => onSwitchDay(2)}
+                disabled={isSwitchingDay}
+                className={`px-3 py-1.5 rounded-md text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-60 ${
+                  dayOffset === 2
+                    ? 'bg-cyan-400 text-slate-950'
+                    : 'text-cyan-300 hover:bg-slate-900'
+                }`}
+              >
+                <CalendarDays className="w-3.5 h-3.5" />
+                <span>+2 วัน</span>
               </button>
             </div>
 
@@ -720,41 +782,124 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
           </div>
         </div>
 
-        {/* Mode-specific Top Bar: Preset Picks for Constructor OR Match Switcher for Same-Game */}
+        {/* Mode-specific Top Bar: Preset Picks + Min Odds / Major League Filters */}
         {workspaceMode === 'CONSTRUCTOR' && !isNeedsLiveSync ? (
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800/80">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-semibold text-slate-400 mr-1">สูตรจัด ทีม 1 vs ทีม 2 อัตโนมัติ:</span>
-              {(
-                [
-                  { key: '1V1_DUEL', label: '1 vs 1 คู่เด็ด', desc: 'เลือก 2 ทีมจากคนละคู่' },
-                  { key: '2V2_SUPER98', label: '2 vs 2 Super 98%+', desc: '2 ทีมต่อ ปะทะ 2 ทีมรอง' },
-                  { key: '3V3_FORTRESS', label: '3 vs 3 กำแพงเหล็ก', desc: '3 ทีมต่อ ปะทะ 3 ทีมรอง' },
-                ] as const
-              ).map((p) => (
+          <div className="space-y-3 pt-2 border-t border-slate-800/80">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-slate-400 mr-1">สูตรจัด ทีม 1 vs ทีม 2 อัตโนมัติ:</span>
+                {(
+                  [
+                    { key: '1V1_DUEL', label: '1 vs 1 คู่เด็ด', desc: 'เลือก 2 ทีมจากคนละคู่' },
+                    { key: '2V2_SUPER98', label: '2 vs 2 Super 98%+', desc: '2 ทีมต่อ ปะทะ 2 ทีมรอง' },
+                    { key: '3V3_FORTRESS', label: '3 vs 3 กำแพงเหล็ก', desc: '3 ทีมต่อ ปะทะ 3 ทีมรอง' },
+                  ] as const
+                ).map((p) => (
+                  <button
+                    key={p.key}
+                    onClick={() => handleApplyConstructorPreset(p.key)}
+                    className={`px-3 py-1.5 rounded-lg border text-xs transition-colors cursor-pointer flex items-center gap-2 ${
+                      constructorPreset === p.key
+                        ? 'bg-emerald-500/15 border-emerald-400 text-emerald-300 font-bold'
+                        : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
+                    }`}
+                  >
+                    <span>{p.label}</span>
+                    <span className="text-[10px] text-slate-400 hidden sm:inline">({p.desc})</span>
+                  </button>
+                ))}
+              </div>
+
+              {(team1SlotIds.length > 0 || team2SlotIds.length > 0) && (
                 <button
-                  key={p.key}
-                  onClick={() => handleApplyConstructorPreset(p.key)}
-                  className={`px-3 py-1.5 rounded-lg border text-xs transition-colors cursor-pointer flex items-center gap-2 ${
-                    constructorPreset === p.key
-                      ? 'bg-emerald-500/15 border-emerald-400 text-emerald-300 font-bold'
-                      : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
-                  }`}
+                  onClick={handleClearConstructor}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-400 hover:text-rose-300 hover:border-rose-500/40 cursor-pointer"
                 >
-                  <span>{p.label}</span>
-                  <span className="text-[10px] text-slate-400 hidden sm:inline">({p.desc})</span>
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>ล้างทีมที่เลือก</span>
                 </button>
-              ))}
+              )}
             </div>
 
-            {(team1SlotIds.length > 0 || team2SlotIds.length > 0) && (
-              <button
-                onClick={handleClearConstructor}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-400 hover:text-rose-300 hover:border-rose-500/40 cursor-pointer"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>ล้างทีมที่เลือก</span>
-              </button>
+            {/* Min Odds (>= 1.70 Default) + Core 6 Major Leagues vs All Leagues Toggle */}
+            {onUpdateConstructorFilter && (
+              <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-slate-950/80 border border-slate-800/90 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-bold text-cyan-300">กรองค่าน้ำขั้นต่ำ (Min Odds):</span>
+                  {[1.5, 1.7, 1.85].map((presetOdd) => {
+                    const isActive = Math.abs(activeMinOdds - presetOdd) < 0.01;
+                    return (
+                      <button
+                        key={presetOdd}
+                        onClick={() => applyFilterUpdate({ minOdds: presetOdd })}
+                        disabled={isUpdatingFilter}
+                        className={`px-2.5 py-1 rounded-lg font-mono font-bold border transition-colors cursor-pointer disabled:opacity-50 ${
+                          isActive
+                            ? 'bg-cyan-400 text-slate-950 border-cyan-300'
+                            : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-cyan-400/50'
+                        }`}
+                      >
+                        ≥ {presetOdd.toFixed(2)}
+                      </button>
+                    );
+                  })}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const val = Number(minOddsInput);
+                      if (Number.isFinite(val) && val >= 1.05 && val <= 3.5) {
+                        applyFilterUpdate({ minOdds: val });
+                      }
+                    }}
+                    className="inline-flex items-center gap-1"
+                  >
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="1.05"
+                      max="3.50"
+                      value={minOddsInput}
+                      onChange={(e) => setMinOddsInput(e.target.value)}
+                      className="w-16 px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-cyan-300 font-mono font-bold tabular-nums focus:outline-none focus:border-cyan-400"
+                    />
+                    <button
+                      type="submit"
+                      disabled={isUpdatingFilter}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      ตั้งค่า
+                    </button>
+                  </form>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-slate-400 font-semibold">ลีกที่ใช้คัด:</span>
+                  <div className="inline-flex rounded-lg bg-slate-900 p-0.5 border border-slate-800">
+                    <button
+                      onClick={() => applyFilterUpdate({ majorLeaguesOnly: true })}
+                      disabled={isUpdatingFilter}
+                      className={`px-2.5 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 ${
+                        majorLeaguesOnly
+                          ? 'bg-emerald-400 text-slate-950'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      เฉพาะ 6 ลีกหลัก ({majorLeagueMatches.length})
+                    </button>
+                    <button
+                      onClick={() => applyFilterUpdate({ majorLeaguesOnly: false })}
+                      disabled={isUpdatingFilter}
+                      className={`px-2.5 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 ${
+                        !majorLeaguesOnly
+                          ? 'bg-amber-400 text-slate-950'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      เปิดดูทุกลีก ({realMatches.length})
+                    </button>
+                  </div>
+                </div>
+              </div>
             )}
           </div>
         ) : workspaceMode === 'SAME_GAME' ? (
@@ -832,12 +977,22 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-800">
                   <div>
                     <h3 className="text-base font-bold text-white">
-                      เลือกทีมเข้า "ทีม 1" และ "ทีม 2" จากคู่แข่งจริง ({realMatches.length} คู่)
+                      เลือกทีมเข้า &quot;ทีม 1&quot; และ &quot;ทีม 2&quot; จากคู่แข่งจริง ({visibleConstructorMatches.length} คู่)
                     </h3>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      เหมือนเมนู <strong className="text-slate-200">เพิ่มไปยังทีม</strong> บนแอป 1xBet — กดเลือก{' '}
-                      <strong className="text-emerald-300">+ ทีม 1</strong> หรือ{' '}
-                      <strong className="text-amber-300">+ ทีม 2</strong> เพื่อจัดคู่ดวลเสมือนข้ามแมตช์
+                      {usedMajorFallback ? (
+                        <span className="text-amber-300">
+                          วันบอลถ้วยกลางสัปดาห์: 6 ลีกหลักมีน้อยกว่า 2 คู่ — ขยายแสดงคู่จากทุกลีกให้อัตโนมัติ
+                        </span>
+                      ) : majorLeaguesOnly ? (
+                        <span>
+                          กำลังคัดเฉพาะ <strong className="text-emerald-300">6 ลีกหลัก</strong> (UCL / พรีเมียร์ลีก / ลาลีกา / เซเรียอา / บุนเดสลีกา / ลีกเอิง) · กด &quot;เปิดดูทุกลีก&quot; ด้านบนเพื่อดูรายการอื่นเพิ่มเติม
+                        </span>
+                      ) : (
+                        <span>
+                          แสดงคู่แข่งจริง <strong className="text-amber-300">ทุกลีกที่เปิดรับ</strong> ({visibleConstructorMatches.length} คู่)
+                        </span>
+                      )}
                     </p>
                   </div>
                   <div className="text-xs font-mono tabular-nums shrink-0 text-right">
@@ -849,7 +1004,7 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
 
                 {/* 1xBet Bet Constructor Match Cards */}
                 <div className="space-y-3">
-                  {realMatches.map((m) => {
+                  {visibleConstructorMatches.map((m) => {
                     const homeSlotId = `${m.id}:HOME`;
                     const awaySlotId = `${m.id}:AWAY`;
                     const homeSide: 1 | 2 | null = team1SlotIds.includes(homeSlotId)
@@ -1522,17 +1677,25 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
                         </div>
                       </div>
 
-                      {(workingConstructor.primaryMarket.isLowYieldWarning ||
-                        workingConstructor.primaryMarket.odds < 1.38) && (
+                      {workingConstructor.selectionReasonThai && (
+                        <div className="p-2.5 rounded-lg bg-emerald-950/30 border border-emerald-500/30 text-[11px] text-slate-200 leading-relaxed">
+                          <span className="font-bold text-emerald-300">เหตุผลการคัดคู่ (1xBet Logic): </span>
+                          {workingConstructor.selectionReasonThai}
+                        </div>
+                      )}
+
+                      {(workingConstructor.primaryMarket.isSkippedByMinOdds ||
+                        workingConstructor.primaryMarket.odds < (workingConstructor.minOddsApplied ?? activeMinOdds)) && (
                         <div className="p-2.5 rounded-lg bg-rose-950/35 border border-rose-500/40 text-[11px] text-rose-200 flex items-start gap-2">
                           <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                           <span>
-                            <strong className="text-rose-300">ค่าน้ำต่ำ ไม่คุ้มทุน:</strong> จ่ายเพียง{' '}
+                            <strong className="text-rose-300">ต่ำกว่าเกณฑ์ Min Odds (@{(workingConstructor.minOddsApplied ?? activeMinOdds).toFixed(2)}):</strong>{' '}
+                            ตลาดนี้จ่ายเพียง{' '}
                             <span className="font-mono font-bold">
                               @{workingConstructor.primaryMarket.odds.toFixed(2)}
                             </span>{' '}
-                            (ลงทุนสูงแต่กำไรน้อย) แนะนำเลือก <strong className="text-emerald-300">ทีม 1 ชนะ (W1)</strong> หรือ{' '}
-                            <strong className="text-emerald-300">ต่อ ทีม 1 (-0.5)</strong>
+                            ระบบคัดกรองแนะนำเลือกตลาดด้านล่างที่ค่าน้ำ ≥ @{(workingConstructor.minOddsApplied ?? activeMinOdds).toFixed(2)} เช่น{' '}
+                            <strong className="text-emerald-300">ต่อ ทีม 1 (-1.0 / -1.5)</strong> หรือ <strong className="text-emerald-300">Over 2.5</strong>
                           </span>
                         </div>
                       )}
@@ -1597,7 +1760,9 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
                       <div className="grid grid-cols-2 gap-2 max-h-52 overflow-y-auto pr-1">
                         {filteredConstructorMarkets.map((mkt) => {
                           const isActive = mkt.id === workingConstructor.primaryMarket.id;
-                          const isLowYield = Boolean(mkt.isLowYieldWarning || mkt.odds < 1.38);
+                          const isSkipped = Boolean(
+                            mkt.isSkippedByMinOdds || mkt.odds < (workingConstructor.minOddsApplied ?? activeMinOdds)
+                          );
                           return (
                             <button
                               key={mkt.id}
@@ -1605,8 +1770,8 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
                               className={`p-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
                                 isActive
                                   ? 'bg-emerald-500/15 border-emerald-400 text-white'
-                                  : isLowYield
-                                  ? 'bg-slate-950/60 border-slate-800/80 text-slate-400 hover:border-amber-500/50'
+                                  : isSkipped
+                                  ? 'bg-slate-950/50 border-slate-800/70 text-slate-500 hover:border-amber-500/40'
                                   : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
                               }`}
                             >
@@ -1614,7 +1779,7 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
                                 <span className="text-xs font-bold truncate">{mkt.labelThai}</span>
                                 <span
                                   className={`font-mono font-bold text-xs tabular-nums shrink-0 ${
-                                    isLowYield ? 'text-amber-300' : 'text-emerald-400'
+                                    isSkipped ? 'text-amber-400/80' : 'text-emerald-400'
                                   }`}
                                 >
                                   @{mkt.odds.toFixed(2)}
@@ -1622,9 +1787,9 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
                               </div>
                               <div className="flex items-center justify-between text-[10px] text-slate-400 mt-1 font-mono tabular-nums">
                                 <span>เข้า {mkt.probability}%</span>
-                                <span className={isLowYield ? 'text-rose-400 font-sans' : ''}>
-                                  {isLowYield
-                                    ? 'ค่าน้ำต่ำ'
+                                <span className={isSkipped ? 'text-rose-400 font-sans' : ''}>
+                                  {isSkipped
+                                    ? `ต่ำกว่า @${(workingConstructor.minOddsApplied ?? activeMinOdds).toFixed(2)}`
                                     : mkt.edgePercent >= 0
                                     ? `+${mkt.edgePercent}%`
                                     : `${mkt.edgePercent}%`}
@@ -1718,8 +1883,10 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
                     <span>
                       {isSendingTelegram
                         ? 'กำลังส่งโพยเข้า Telegram...'
+                        : dayOffset === 2
+                        ? 'ส่งโพยรอบมะรืน (+2 วัน) เข้า Telegram'
                         : dayOffset === 1
-                        ? 'ส่งโพยวันถัดไปเข้า Telegram'
+                        ? 'ส่งโพยวันถัดไป (+1 วัน) เข้า Telegram'
                         : 'ส่งโพยวันนี้เข้า Telegram'}
                     </span>
                   </button>
@@ -2009,8 +2176,10 @@ export const BetBuilderWorkspace: React.FC<BetBuilderWorkspaceProps> = ({
                     <span>
                       {isSendingTelegram
                         ? 'กำลังส่งโพยเข้า Telegram...'
+                        : dayOffset === 2
+                        ? 'ส่งโพยรอบมะรืน (+2 วัน) เข้า Telegram'
                         : dayOffset === 1
-                        ? 'ส่งโพยวันถัดไปเข้า Telegram'
+                        ? 'ส่งโพยวันถัดไป (+1 วัน) เข้า Telegram'
                         : 'ส่งโพยวันนี้เข้า Telegram'}
                     </span>
                   </button>
