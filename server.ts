@@ -1272,8 +1272,21 @@ function extractBetConstructorTeamSlots(pool: MatchFixture[]): BetConstructorTea
     const sumImplied = rawPH + rawPD + rawPA;
     const homeWinImpliedPct = parseFloat(((rawPH / sumImplied) * 100).toFixed(1));
     const awayWinImpliedPct = parseFloat(((rawPA / sumImplied) * 100).toFixed(1));
-    const homeScoreThreatPct = parseFloat(((1 - Math.exp(-Math.max(0.15, m.homexG))) * 100).toFixed(1));
-    const awayScoreThreatPct = parseFloat(((1 - Math.exp(-Math.max(0.15, m.awayxG))) * 100).toFixed(1));
+    const computeCalibratedScoreThreatPct = (xg: number, winOdds: number): number => {
+      const poissonAnyGoal = (1 - Math.exp(-Math.max(0.15, xg))) * 100;
+      const oddsCap =
+        winOdds >= 9.0
+          ? 32.0
+          : winOdds >= 6.0
+          ? Math.max(25.0, Math.min(40.0, 52.0 - winOdds * 2.2))
+          : winOdds >= 4.0
+          ? Math.max(36.0, Math.min(54.0, 66.0 - winOdds * 3.5))
+          : 95.0;
+      return parseFloat(Math.max(18.0, Math.min(oddsCap, poissonAnyGoal)).toFixed(1));
+    };
+
+    const homeScoreThreatPct = computeCalibratedScoreThreatPct(m.homexG, homeOdds);
+    const awayScoreThreatPct = computeCalibratedScoreThreatPct(m.awayxG, awayOdds);
     const parsedHdpAbs = Math.abs(parseFloat(String(m.hdpLine1xBet || ''))) || Number((Math.abs(m.homexG - m.awayxG) * 0.85).toFixed(2));
     const isMajor = isMatchInCoreMajorLeagues(m);
 
@@ -1325,16 +1338,30 @@ function buildConstructorSelectionReasonThai(
   if (team1.length === 0 || team2.length === 0) {
     return 'เลือกอย่างน้อยฝั่งละ 1 ทีมจากคนละคู่แข่งขันเพื่อสร้างคู่ดวล ทีม 1 VS ทีม 2';
   }
+  const roleThai = (side: 'HOME' | 'AWAY') => (side === 'HOME' ? 'เจ้าบ้าน' : 'ทีมเยือน');
   const t1Lead = team1[0];
   const t2Lead = team2[0];
-  const t1Venue = t1Lead.side === 'HOME' ? 'เล่นในบ้าน' : 'เกมเยือนฟอร์มแรง';
-  const t1WinStr = t1Lead.impliedWinProb ? `โอกาสชนะ ${t1Lead.impliedWinProb}%` : `ต่อ ${t1Lead.hdpSpreadAbs?.toFixed(2) || '1.00'}`;
-  const t2Venue = t2Lead.side === 'AWAY' ? 'เล่นเยือน' : 'ทีมรองในบ้าน';
-  const t2ScoreStr = t2Lead.impliedScoreProb !== undefined ? `โอกาสยิงประตู ${t2Lead.impliedScoreProb}%` : `xG ${t2Lead.expectedGoals.toFixed(2)}`;
+  const t1WinStr = t1Lead.impliedWinProb
+    ? `โอกาสชนะ ${t1Lead.impliedWinProb}%`
+    : `ต่อ ${t1Lead.hdpSpreadAbs?.toFixed(2) || '1.00'}`;
+  const t2ScoreStr =
+    t2Lead.impliedScoreProb !== undefined
+      ? `โอกาสยิงประตู ${t2Lead.impliedScoreProb}%`
+      : `xG ${t2Lead.expectedGoals.toFixed(2)}`;
   const avgT1Xg = (team1.reduce((s, t) => s + t.expectedGoals, 0) / team1.length).toFixed(2);
   const avgT2Xg = (team2.reduce((s, t) => s + t.expectedGoals, 0) / team2.length).toFixed(2);
 
-  const coreReason = `ทีม 1 ${t1Venue}ยิงเฉลี่ย ${avgT1Xg} ลูก (${t1WinStr}) ปะทะ ทีม 2 ${t2Venue}ยิงเฉลี่ย ${avgT2Xg} ลูก (${t2ScoreStr}) เจอแนวรับฝั่งต่อคุมเกมอยู่หมัด`;
+  const t1Desc =
+    team1.length === 1
+      ? `${t1Lead.teamName} (${roleThai(t1Lead.side)} · คาดยิง ${avgT1Xg} ลูก · ${t1WinStr} · ชนะ @${t1Lead.teamWinOdds.toFixed(2)})`
+      : `${team1.map((t) => `${t.teamName} [${roleThai(t.side)}]`).join(' + ')} (เฉลี่ยยิง ${avgT1Xg} ลูก · ${t1WinStr})`;
+
+  const t2Desc =
+    team2.length === 1
+      ? `${t2Lead.teamName} (${roleThai(t2Lead.side)} · คาดยิง ${avgT2Xg} ลูก · ${t2ScoreStr} · ชนะ @${t2Lead.teamWinOdds.toFixed(2)})`
+      : `${team2.map((t) => `${t.teamName} [${roleThai(t.side)}]`).join(' + ')} (เฉลี่ยยิง ${avgT2Xg} ลูก · ${t2ScoreStr})`;
+
+  const coreReason = `ทีม 1: ${t1Desc} ปะทะ ทีม 2: ${t2Desc}`;
   return usedSecondaryFallback
     ? `${coreReason} · วันบอลถ้วยกลางสัปดาห์: ขยายคัดจากทีมใหญ่ในรายการหลักอัตโนมัติ`
     : coreReason;
@@ -7179,7 +7206,7 @@ async function extractMatchesFromOneXBetImages(
 ${caption ? `ข้อความกำกับจากผู้ใช้ (Caption): ${caption}\n` : ''}
 โครงสร้างหน้าจอ 1xBet "ตัวสร้างเดิมพัน (Bet Constructor)" ที่พบบ่อย:
 - หัวการ์ดมักมีชื่อลีก/รายการแข่งขัน, วันที่-เวลาแข่งขันรูปแบบ "DD.MM.YYYY (HH:mm)" เช่น "19.12.2026 (03:00)"
-- มีปุ่มกด "+ เพิ่มไปยังทีม" ของฝั่งทีม 1 / ทีม 2 และบรรทัดคู่แข่งขันรูปแบบ "<ทีมเหย้า> VS <ทีมเยือน>" ซึ่งมักเป็นชื่อไทยผสมอังกฤษ เช่น:
+- มีปุ่มกด "+ เพิ่มไปยังทีม" ของฝั่งทีม 1 / ทีม 2 และบรรทัดคู่แข่งขันรูปแบบ "<ทีมเหย้า> VS <ทีมเยือน>" โดย **ทีมฝั่งซ้ายของ VS คือ homeTeam (เจ้าบ้าน · ช่องราคา "ทีม 1 ชนะ" = odds1)** และ **ทีมฝั่งขวาของ VS คือ awayTeam (ทีมเยือน · ช่องราคา "ทีม 2 ชนะ" = odds2)** เสมอ ห้ามสลับฝั่ง เช่น:
   • "Crvena Zvezda VS แทร็บซอนสปอร์" -> homeTeam: "Crvena Zvezda", awayTeam: "Trabzonspor"
   • "บราก้า VS Egnatia" -> homeTeam: "SC Braga", awayTeam: "Egnatia"
   • "พานาธิไนกอส VS ไบรท์ตัน แอนด์ โฮฟ อัลเบี้ยน" -> homeTeam: "Panathinaikos", awayTeam: "Brighton & Hove Albion"
@@ -7364,10 +7391,19 @@ function buildMatchFixtureFromOcrMatch(
     const pA = 1 / awayDec;
     const pD = drawDec ? 1 / drawDec : 0.25;
     const sum = pH + pA + pD;
-    const homeShare = (pH + 0.45 * pD) / sum;
-    const awayShare = (pA + 0.45 * pD) / sum;
-    homexG = parseFloat(Math.max(0.45, Math.min(3.55, expectedTotalGoals * homeShare)).toFixed(2));
-    awayxG = parseFloat(Math.max(0.45, Math.min(3.35, expectedTotalGoals * awayShare)).toFixed(2));
+    const pairSum = Math.max(0.05, pH + pA);
+    const homeRatio = pH / pairSum;
+    const awayRatio = pA / pairSum;
+    const calibrateUnderdogXg = (rawXg: number, winOdds: number): number => {
+      if (winOdds >= 9.0) return parseFloat(Math.max(0.25, Math.min(rawXg, 0.38)).toFixed(2));
+      if (winOdds >= 6.0) return parseFloat(Math.max(0.28, Math.min(rawXg, 0.68 - winOdds * 0.045)).toFixed(2));
+      if (winOdds >= 4.0) return parseFloat(Math.max(0.42, Math.min(rawXg, 1.05 - winOdds * 0.085)).toFixed(2));
+      return parseFloat(Math.max(0.45, rawXg).toFixed(2));
+    };
+    const homeRawXg = Math.min(3.55, expectedTotalGoals * homeRatio);
+    const awayRawXg = Math.min(3.35, expectedTotalGoals * awayRatio);
+    homexG = calibrateUnderdogXg(homeRawXg, homeDec);
+    awayxG = calibrateUnderdogXg(awayRawXg, awayDec);
     favIsHome = pH >= pA;
     favOdds = parseFloat(Math.max(1.06, Math.min(4.5, favIsHome ? homeDec : awayDec)).toFixed(2));
     const dcProbRaw = favIsHome ? (pH + pD) / sum : (pA + pD) / sum;
