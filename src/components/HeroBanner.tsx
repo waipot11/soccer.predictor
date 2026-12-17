@@ -186,7 +186,11 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
                     </h2>
                     <p className="text-[11px] text-slate-400">
                       {bc && bc.isValid ? bc.presetLabelThai : '1xBet Bet Constructor · ทีม 1 vs ทีม 2'}
-                      {activeSyncedRound?.lastSyncedBy === 'TELEGRAM' ? ' · ซิงค์ล่าสุดจาก Telegram' : ''}
+                      {activeSyncedRound?.sourceType === 'OCR_SCREENSHOT'
+                        ? ` · 📸 สแกนรูป 1xBet (${activeSyncedRound.ocrMatchCount || ''} คู่)`
+                        : activeSyncedRound?.lastSyncedBy === 'TELEGRAM'
+                        ? ' · ซิงค์ล่าสุดจาก Telegram'
+                        : ''}
                     </p>
                   </div>
                 </div>

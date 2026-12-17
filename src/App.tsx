@@ -224,7 +224,13 @@ export default function App() {
               incomingSync.lastSyncedAt !== prevSync.lastSyncedAt &&
               incomingSync.lastSyncedBy === 'TELEGRAM'
             ) {
-              showToast(`ซิงค์${incomingSync.summaryLabelThai || 'ข้อมูลรอบใหม่'}จาก Telegram เข้าหน้าเว็บอัตโนมัติแล้ว!`);
+              if (incomingSync.sourceType === 'OCR_SCREENSHOT') {
+                showToast(
+                  `นำเข้าคู่แข่งขัน ${incomingSync.ocrMatchCount ? `${incomingSync.ocrMatchCount} คู่` : ''}จากรูปภาพ 1xBet ผ่าน Telegram เข้าหน้าเว็บแล้ว!`
+                );
+              } else {
+                showToast(`ซิงค์${incomingSync.summaryLabelThai || 'ข้อมูลรอบใหม่'}จาก Telegram เข้าหน้าเว็บอัตโนมัติแล้ว!`);
+              }
             }
             return incomingSync;
           });

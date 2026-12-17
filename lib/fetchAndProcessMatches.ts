@@ -42,6 +42,7 @@ export interface FetchAndProcessOptions {
   forceRefresh?: boolean;
   skipLiveSync?: boolean;
   syncActiveRound?: boolean;
+  bypassOcrLock?: boolean;
   triggeredBy?: 'TELEGRAM' | 'WEB' | 'CRON';
 }
 

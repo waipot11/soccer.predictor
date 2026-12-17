@@ -461,6 +461,8 @@ export interface ActiveSyncedRoundInfo {
   lastSyncedAt: string;
   lastSyncedBy: 'TELEGRAM' | 'WEB' | 'CRON';
   summaryLabelThai?: string;
+  sourceType?: 'SCHEDULE' | 'OCR_SCREENSHOT';
+  ocrMatchCount?: number;
 }
 
 export interface ServerEnvStatus {
