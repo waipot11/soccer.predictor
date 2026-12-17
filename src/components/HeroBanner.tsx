@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowDown, Clock, ShieldCheck, Dices, Layers, CheckCircle2, Tv, CalendarDays, Download, RefreshCw } from 'lucide-react';
+import { ArrowDown, Clock, ShieldCheck, Dices, Layers, CheckCircle2, Tv, CalendarDays, Download, RefreshCw, Trash2 } from 'lucide-react';
 import { AccumulatorTicket, ActiveSyncedRoundInfo, BetConstructorFilterConfig, CorrectScoreTip, SupportedDayOffset } from '../types';
 
 interface HeroBannerProps {
@@ -15,8 +15,17 @@ interface HeroBannerProps {
   isSwitchingDay?: boolean;
   onSwitchDay?: (dayOffset: SupportedDayOffset) => Promise<void> | void;
   onDownloadSlip?: () => void;
+  onClearOcr?: () => Promise<void> | void;
   constructorFilter?: BetConstructorFilterConfig;
 }
+
+const formatThaiKickoffCompact = (iso: string): string => {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '';
+  const d = dt.toLocaleDateString('th-TH', { day: 'numeric', month: 'short', timeZone: 'Asia/Bangkok' });
+  const t = dt.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Bangkok' });
+  return `${d} ${t} น.`;
+};
 
 export const HeroBanner: React.FC<HeroBannerProps> = ({
   accumulator,
@@ -31,6 +40,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   isSwitchingDay = false,
   onSwitchDay,
   onDownloadSlip,
+  onClearOcr,
   constructorFilter,
 }) => {
   const tip = correctScoreTip || accumulator.correctScoreTip;
@@ -39,6 +49,9 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   const activeSlip = tip?.betBuilderSlip || match?.activeBetBuilder;
   const consensusRate = bc?.consensusRate || tip?.consensusAgreementRate || match?.consensusAgreementRate || 99.1;
   const isNeedsLiveSync = Boolean(match?.id?.startsWith('needs-live-sync-') || tip?.verificationSource === 'NEEDS_LIVE_SYNC');
+  const isOcrSource = Boolean(
+    bc?.isOcrSource || activeSyncedRound?.sourceType === 'OCR_SCREENSHOT' || match?.id?.startsWith('ocr-1xbet-')
+  );
 
   return (
     <div className="relative overflow-hidden border-b border-slate-800 bg-slate-950">
@@ -66,7 +79,9 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
               </span>
               <span aria-hidden="true">·</span>
               <span className="text-amber-300">
-                {(bc?.majorLeaguesOnlyApplied ?? constructorFilter?.majorLeaguesOnly ?? true)
+                {isOcrSource
+                  ? 'สแกนตรงจากภาพ 1xBet'
+                  : (bc?.majorLeaguesOnlyApplied ?? constructorFilter?.majorLeaguesOnly ?? true)
                   ? 'เฉพาะ 6 ลีกหลัก'
                   : 'เปิดดูทุกลีก'}
               </span>
@@ -186,23 +201,35 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
                     </h2>
                     <p className="text-[11px] text-slate-400">
                       {bc && bc.isValid ? bc.presetLabelThai : '1xBet Bet Constructor · ทีม 1 vs ทีม 2'}
-                      {activeSyncedRound?.sourceType === 'OCR_SCREENSHOT'
-                        ? ` · 📸 สแกนรูป 1xBet (${activeSyncedRound.ocrMatchCount || ''} คู่)`
+                      {isOcrSource
+                        ? ` · 📸 สแกนรูป 1xBet (${activeSyncedRound?.ocrMatchCount || tip?.qualifiedPool?.length || ''} คู่)`
                         : activeSyncedRound?.lastSyncedBy === 'TELEGRAM'
                         ? ' · ซิงค์ล่าสุดจาก Telegram'
                         : ''}
                     </p>
                   </div>
                 </div>
-                <span className={`text-[11px] font-mono font-bold tabular-nums ${
-                  isNeedsLiveSync ? 'text-amber-300' : 'text-emerald-400'
-                }`}>
-                  {isNeedsLiveSync
-                    ? 'NEEDS SYNC'
-                    : bc && bc.isValid
-                    ? `${bc.team1.length}V${bc.team2.length} DUEL`
-                    : `${activeSlip?.selectedLegs.length || 4} LEGS`}
-                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  {isOcrSource && onClearOcr && (
+                    <button
+                      onClick={() => onClearOcr()}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-rose-950/70 hover:bg-rose-900/80 border border-rose-500/40 text-rose-200 text-[10px] font-semibold cursor-pointer transition-colors"
+                      title="ล้างข้อมูลคู่แข่งขันจากการสแกนรูป"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>ล้างสแกน</span>
+                    </button>
+                  )}
+                  <span className={`text-[11px] font-mono font-bold tabular-nums ${
+                    isNeedsLiveSync ? 'text-amber-300' : 'text-emerald-400'
+                  }`}>
+                    {isNeedsLiveSync
+                      ? 'NEEDS SYNC'
+                      : bc && bc.isValid
+                      ? `${bc.team1.length}V${bc.team2.length} DUEL`
+                      : `${activeSlip?.selectedLegs.length || 4} LEGS`}
+                  </span>
+                </div>
               </div>
 
               {isNeedsLiveSync ? (
@@ -227,7 +254,9 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
                       {bc.team1.map((t) => (
                         <div key={t.slotId}>
                           <div className="text-xs font-extrabold text-white truncate">{t.teamName}</div>
-                          <div className="text-[10px] text-slate-400 truncate">vs {t.opponentName} · xG {t.expectedGoals.toFixed(2)}</div>
+                          <div className="text-[10px] text-slate-400 truncate">
+                            vs {t.opponentName} · {formatThaiKickoffCompact(t.kickOffTime)} · xG {t.expectedGoals.toFixed(2)}
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -241,7 +270,9 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
                       {bc.team2.map((t) => (
                         <div key={t.slotId}>
                           <div className="text-xs font-extrabold text-white truncate">{t.teamName}</div>
-                          <div className="text-[10px] text-slate-400 truncate">vs {t.opponentName} · xG {t.expectedGoals.toFixed(2)}</div>
+                          <div className="text-[10px] text-slate-400 truncate">
+                            vs {t.opponentName} · {formatThaiKickoffCompact(t.kickOffTime)} · xG {t.expectedGoals.toFixed(2)}
+                          </div>
                         </div>
                       ))}
                     </div>

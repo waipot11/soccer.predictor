@@ -173,6 +173,7 @@ export interface BetConstructorEvaluation {
   minOddsApplied?: number;
   majorLeaguesOnlyApplied?: boolean;
   usedSecondaryLeagueFallback?: boolean;
+  isOcrSource?: boolean;
   selectionReasonThai?: string;
   skippedAllByMinOdds?: boolean;
 }

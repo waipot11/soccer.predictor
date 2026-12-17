@@ -534,6 +534,26 @@ export default function App() {
     }
   };
 
+  const handleClearOcrData = async () => {
+    try {
+      const res = await fetch('/api/ocr/clear', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        showToast(data.error || 'ไม่สามารถล้างข้อมูลสแกนได้', 'error');
+        return;
+      }
+      if (data.tip) setCorrectScoreTip(data.tip);
+      if (data.pool) setQualifiedPool(data.pool);
+      if (data.accumulator) setAccumulator(data.accumulator);
+      if (data.activeSyncedRound) setActiveSyncedRound(data.activeSyncedRound);
+      setSelectedDayOffset(0);
+      showToast(data.message || 'ล้างข้อมูลจากการสแกนรูป 1xBet เรียบร้อยแล้ว');
+    } catch (err) {
+      console.error('Clear OCR error:', err);
+      showToast('เกิดข้อผิดพลาดในการล้างข้อมูลสแกน', 'error');
+    }
+  };
+
   // Sync real-world match schedules with ESPN / Gemini (respects selectedDayOffset)
   const handleSyncRealSchedule = async () => {
     try {
@@ -919,6 +939,7 @@ export default function App() {
         isSwitchingDay={isSwitchingDay}
         onSwitchDay={handleSwitchDay}
         onDownloadSlip={handleDownloadRoundSlip}
+        onClearOcr={handleClearOcrData}
         constructorFilter={constructorFilter}
       />
 
