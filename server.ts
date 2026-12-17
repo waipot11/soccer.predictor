@@ -526,6 +526,7 @@ interface LastOcrSnapshot {
   capturedAt: string;
   summaryThai: string;
   variationIndex: number;
+  mediaGroupId?: string;
   matches: MatchFixture[];
 }
 let lastOcrSnapshot: LastOcrSnapshot | null = null;
@@ -643,6 +644,7 @@ function applyParsedPersistedState(parsed: any): void {
       capturedAt: String(parsed.lastOcrSnapshot.capturedAt || new Date().toISOString()),
       summaryThai: String(parsed.lastOcrSnapshot.summaryThai || ''),
       variationIndex: Number(parsed.lastOcrSnapshot.variationIndex) || 0,
+      mediaGroupId: parsed.lastOcrSnapshot.mediaGroupId ? String(parsed.lastOcrSnapshot.mediaGroupId) : undefined,
       matches: parsed.lastOcrSnapshot.matches,
     };
   }
@@ -6955,6 +6957,8 @@ interface ExtractedOneXBetOcrMatch {
   league?: string;
   homeTeam: string;
   awayTeam: string;
+  homeTeamOriginal?: string;
+  awayTeamOriginal?: string;
   kickOffDisplay?: string;
   kickOffIso?: string;
   odds1?: number;
@@ -7097,19 +7101,43 @@ async function extractMatchesFromOneXBetImages(
     todayInfo.dayOfMonth
   ).padStart(2, '0')}`;
 
-  const visionPrompt = `คุณคือระบบ OCR & Odds Extraction อัจฉริยะสำหรับภาพหน้าจอ (Screenshot) จากแอป/เว็บไซต์ 1xBet (ทั้งเมนู ตัวสร้างเดิมพัน / Bet Constructor และตารางบอลปกติ ภาษาไทยหรือภาษาอังกฤษ)
+  const visionPrompt = `คุณคือระบบ OCR & Odds Extraction อัจฉริยะสำหรับภาพหน้าจอ (Screenshot) จากแอป/เว็บไซต์ 1xBet หน้า "ตัวสร้างเดิมพัน (Bet Constructor)" และตารางบอลปกติ (รองรับทั้งภาษาไทย ภาษาอังกฤษ และชื่อทีมผสมไทย-อังกฤษ)
 บริบทเวลาปัจจุบัน (เวลาไทย UTC+7): ${todayInfo.fullThaiDateString} (${todayIso})
 ${caption ? `ข้อความกำกับจากผู้ใช้ (Caption): ${caption}\n` : ''}
-คำสั่ง:
-1. อ่านคู่แข่งขันฟุตบอลทั้งหมดที่ปรากฏในรูปภาพทุกภาพ (รวมถึงคู่ที่อยู่ด้านล่างสุดของหน้าจอ)
-2. แปลงชื่อทีมเจ้าบ้าน (homeTeam) และทีมเยือน (awayTeam) จากภาษาไทยหรือชื่อย่อให้เป็นชื่อสโมสรมาตรฐานสากลภาษาอังกฤษ (เช่น "คริสตัลพาเลซ" -> "Crystal Palace", "ซันเดอร์แลนด์" -> "Sunderland", "ลิเวอร์พูล" -> "Liverpool", "นาโปลี" -> "Napoli", "ฟิออเรนตินา" -> "Fiorentina", "คิโรน่า" -> "Girona", "เดปอร์ติโบอาลาเบส" -> "Deportivo Alaves", "Bournemouth" -> "AFC Bournemouth")
-3. อ่านเวลาแข่งขันที่ปรากฏ (เช่น "17.12.2026 (02:30)") ใส่ใน kickOffDisplay และแปลงเป็น UTC ISO 8601 (เวลาไทย ICT = UTC+7 ดังนั้น 17.12.2026 02:30 ICT = 2026-12-16T19:30:00.000Z) ใส่ใน kickOffIso
-4. อ่านราคาต่อรองทั้งหมดที่เห็นในภาพสำหรับแต่ละคู่ ได้แก่:
+โครงสร้างหน้าจอ 1xBet "ตัวสร้างเดิมพัน (Bet Constructor)" ที่พบบ่อย:
+- หัวการ์ดมักมีชื่อลีก/รายการแข่งขัน, วันที่-เวลาแข่งขันรูปแบบ "DD.MM.YYYY (HH:mm)" เช่น "19.12.2026 (03:00)"
+- มีปุ่มกด "+ เพิ่มไปยังทีม" ของฝั่งทีม 1 / ทีม 2 และบรรทัดคู่แข่งขันรูปแบบ "<ทีมเหย้า> VS <ทีมเยือน>" ซึ่งมักเป็นชื่อไทยผสมอังกฤษ เช่น:
+  • "Crvena Zvezda VS แทร็บซอนสปอร์" -> homeTeam: "Crvena Zvezda", awayTeam: "Trabzonspor"
+  • "บราก้า VS Egnatia" -> homeTeam: "SC Braga", awayTeam: "Egnatia"
+  • "พานาธิไนกอส VS ไบรท์ตัน แอนด์ โฮฟ อัลเบี้ยน" -> homeTeam: "Panathinaikos", awayTeam: "Brighton & Hove Albion"
+- ด้านล่างชื่อคู่จะมีแถวราคา 1X2 แสดงเป็น "ทีม 1 ชนะ" (odds1), "เสมอ" (oddsX), "ทีม 2 ชนะ" (odds2) โดยอาจเป็นทศนิยม 2-3 ตำแหน่ง (เช่น 2.103, 3.635, 3.41) และอาจมีราคาต่อรองแฮนดิแคป/สูงต่ำ/โอกาสสองเท่าอยู่ด้วย
+
+คำสั่งสำคัญ:
+1. สแกนและสกัดข้อมูล **ทุกคู่ที่มองเห็นได้** ในภาพทั้งหมด (รวมถึงการ์ดที่อยู่บนสุดหรือล่างสุดซึ่งอาจเห็นเพียงบางส่วน หากยังอ่านชื่อทีมหรือราคาออกให้ดึงมาด้วยทั้งหมด)
+2. **เพิกเฉยต่อสิ่งรบกวนบนหน้าจอ**: ข้ามแถบสถานะมือถือ, ป๊อปอัปแจ้งเตือน (Toast/Notification banners), ข้อความแชทที่ลอยทับ, แถบเมนูนำทาง, ปุ่ม "เพิ่มไปยังทีม", "ตัวสร้างเดิมพัน", "ทีม 1", "ทีม 2" ห้ามนำข้อความปุ่มหรือป๊อปอัปมาใส่เป็นชื่อทีม
+3. แปลงชื่อทีมเป็นชื่อสโมสรมาตรฐานสากลภาษาอังกฤษใน homeTeam และ awayTeam (และใส่ข้อความดิบที่อ่านได้จากภาพใน homeTeamOriginal / awayTeamOriginal) ตัวอย่างการแปลงชื่อไทย:
+   - "แทร็บซอนสปอร์" -> "Trabzonspor"
+   - "บราก้า" -> "SC Braga"
+   - "พานาธิไนกอส" -> "Panathinaikos"
+   - "ไบรท์ตัน แอนด์ โฮฟ อัลเบี้ยน" / "ไบรท์ตัน" -> "Brighton & Hove Albion"
+   - "เออีเค เอเธนส์" -> "AEK Athens"
+   - "ราโย บาเยกาโน่" -> "Rayo Vallecano"
+   - "คริสตัลพาเลซ" -> "Crystal Palace"
+   - "ซันเดอร์แลนด์" -> "Sunderland"
+   - "ลิเวอร์พูล" -> "Liverpool"
+   - "นาโปลี" -> "Napoli"
+   - "ฟิออเรนตินา" -> "Fiorentina"
+   - "คิโรน่า" -> "Girona"
+   - "เดปอร์ติโบอาลาเบส" -> "Deportivo Alaves"
+   - "บอร์นมัธ" / "Bournemouth" -> "AFC Bournemouth"
+4. อ่านวันที่-เวลาที่ปรากฏ (เช่น "19.12.2026 (03:00)") ใส่ใน kickOffDisplay และแปลงเวลาไทย (ICT = UTC+7) เป็น UTC ISO 8601 ใน kickOffIso
+5. อ่านราคาต่อรองที่ปรากฏตามจริง (ทศนิยมไม่เกิน 3 ตำแหน่ง):
    - ราคา 1X2: ทีม 1 ชนะ (odds1), เสมอ (oddsX), ทีม 2 ชนะ (odds2)
-   - ราคาต่อรองแฮนดิแคป (Handicap): ฝั่งต่อ/รอง ('HOME' หรือ 'AWAY'), เส้นราคา (handicapLine เช่น "-0.75"), ค่าน้ำ (handicapOdds)
-   - ราคาสูง/ต่ำ (Over/Under): เส้นประตู (overUnderLine เช่น 2.5), ค่าน้ำสูง (overOdds), ค่าน้ำต่ำ (underOdds)
-   - โอกาสสองเท่า (Double Chance): dc1X, dcX2 (ถ้าปรากฏในภาพ)
-5. ถ้าคู่เดียวกันปรากฏซ้ำในหลายภาพ ให้รวมข้อมูลราคาต่อรองให้ครบในรายการเดียว ห้ามแต่งราคาที่ไม่มีในภาพ (ถ้าไม่เห็นช่องไหนให้ใส่ null)`;
+   - แฮนดิแคป (Handicap): ฝั่งต่อ/รอง ('HOME' หรือ 'AWAY'), เส้นราคา (handicapLine เช่น "-0.75"), ค่าน้ำ (handicapOdds)
+   - สูง/ต่ำ (Over/Under): เส้นประตู (overUnderLine เช่น 2.5), ค่าน้ำสูง (overOdds), ค่าน้ำต่ำ (underOdds)
+   - โอกาสสองเท่า (Double Chance): dc1X, dcX2
+   ห้ามเดาหรือแต่งราคาที่ถูกบดบังหรือไม่มีในภาพ (ให้ใส่ null หากไม่เห็น)
+6. หากคู่เดียวกันปรากฏซ้ำในหลายภาพในชุดเดียวกัน ให้รวมข้อมูลราคาและเวลาที่ครบที่สุดเป็นรายการเดียว`;
 
   const schema = {
     type: 'object',
@@ -7122,6 +7150,8 @@ ${caption ? `ข้อความกำกับจากผู้ใช้ (Ca
             league: { type: 'string' },
             homeTeam: { type: 'string' },
             awayTeam: { type: 'string' },
+            homeTeamOriginal: { type: 'string' },
+            awayTeamOriginal: { type: 'string' },
             kickOffDisplay: { type: 'string' },
             kickOffIso: { type: 'string' },
             odds1: { type: 'number' },
@@ -7144,36 +7174,41 @@ ${caption ? `ข้อความกำกับจากผู้ใช้ (Ca
   };
 
   let rawJsonText = '';
-  try {
-    const interaction = await ai.interactions.create({
-      model: 'gemini-2.5-flash',
-      input: [
-        ...images.map((img) => ({
-          type: 'image' as const,
-          mime_type: img.mimeType,
-          data: img.base64,
-        })),
-        {
-          type: 'text' as const,
-          text: visionPrompt,
+  const imageInputBlocks = images.map((img) => ({
+    type: 'image' as const,
+    mime_type: img.mimeType,
+    data: img.base64,
+  }));
+
+  for (const modelName of ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'] as const) {
+    if (rawJsonText) break;
+    try {
+      const interaction = await ai.interactions.create({
+        model: modelName,
+        input: [
+          ...imageInputBlocks,
+          {
+            type: 'text' as const,
+            text: visionPrompt,
+          },
+        ],
+        system_instruction: 'Return valid JSON strictly matching the requested schema for 1xBet match cards.',
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema,
         },
-      ],
-      system_instruction: 'Return valid JSON strictly matching the requested schema for 1xBet match cards.',
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema,
-      },
-      store: false,
-    });
-    rawJsonText = interaction.output_text?.trim() || '';
-  } catch (interactionErr: any) {
-    console.warn('[Gemini Vision Interactions fallback]', interactionErr?.message || interactionErr);
+        store: false,
+      });
+      rawJsonText = interaction.output_text?.trim() || '';
+    } catch (interactionErr: any) {
+      console.warn(`[Gemini Vision Interactions fallback (${modelName})]`, interactionErr?.message || interactionErr);
+    }
   }
 
   if (!rawJsonText) {
     const genRes = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
+      model: 'gemini-3.5-flash-lite',
       contents: [
         ...images.map((img) => ({
           inlineData: {
@@ -7206,6 +7241,8 @@ ${caption ? `ข้อความกำกับจากผู้ใช้ (Ca
       league: item?.league ? String(item.league).trim() : prev?.league || '1xBet ตัวสร้างเดิมพัน (OCR)',
       homeTeam,
       awayTeam,
+      homeTeamOriginal: item?.homeTeamOriginal ? String(item.homeTeamOriginal).trim() : prev?.homeTeamOriginal,
+      awayTeamOriginal: item?.awayTeamOriginal ? String(item.awayTeamOriginal).trim() : prev?.awayTeamOriginal,
       kickOffDisplay: item?.kickOffDisplay ? String(item.kickOffDisplay).trim() : prev?.kickOffDisplay,
       kickOffIso: item?.kickOffIso ? String(item.kickOffIso).trim() : prev?.kickOffIso,
       odds1: parsePositiveDecimalOdds(item?.odds1) ?? prev?.odds1,
@@ -7339,9 +7376,27 @@ function buildMatchFixtureFromOcrMatch(
   });
 }
 
+async function refreshLatestStateFromKVForAlbum(): Promise<void> {
+  if (!HAS_KV_STORE) return;
+  try {
+    const res = await fetch(`${KV_REST_URL}/get/${KV_STATE_KEY}`, {
+      headers: { Authorization: `Bearer ${KV_REST_TOKEN}` },
+      signal: AbortSignal.timeout(2500),
+    });
+    const data: any = await res.json().catch(() => null);
+    if (data && data.result) {
+      const parsed = typeof data.result === 'string' ? JSON.parse(data.result) : data.result;
+      applyParsedPersistedState(parsed);
+    }
+  } catch {
+    // Non-fatal: continue with current in-memory state
+  }
+}
+
 async function applyOcrExtractedMatchesToCentralDb(
   extracted: ExtractedOneXBetOcrMatch[],
-  caption: string
+  caption: string,
+  mediaGroupId?: string
 ): Promise<{
   dayOffset: SupportedDayOffset;
   thaiInfo: ThaiDateInfo;
@@ -7349,9 +7404,38 @@ async function applyOcrExtractedMatchesToCentralDb(
   matches: MatchFixture[];
   tip: CorrectScoreTip;
 }> {
+  if (mediaGroupId) {
+    await refreshLatestStateFromKVForAlbum();
+  }
+
   const dayOffset = inferDayOffsetFromOcrMatches(extracted, caption);
   const targetThaiInfo = computeThaiBettingDate(Date.now(), dayOffset);
-  const ocrMatches = extracted.map((item, idx) => buildMatchFixtureFromOcrMatch(item, idx, targetThaiInfo));
+  const newOcrMatches = extracted.map((item, idx) => buildMatchFixtureFromOcrMatch(item, idx, targetThaiInfo));
+
+  // If this photo is part of the same Telegram album (even across different Vercel containers within 45s), merge & dedupe
+  const canMergeWithSameAlbum = Boolean(
+    mediaGroupId &&
+      lastOcrSnapshot?.mediaGroupId &&
+      lastOcrSnapshot.mediaGroupId === mediaGroupId &&
+      lastOcrSnapshot.dateKey === targetThaiInfo.dateKey &&
+      Date.now() - Date.parse(lastOcrSnapshot.capturedAt || '') <= 45000
+  );
+
+  const mergedByMatchKey = new Map<string, MatchFixture>();
+  if (canMergeWithSameAlbum && lastOcrSnapshot) {
+    for (const prevMatch of lastOcrSnapshot.matches) {
+      const key = `${normalizeClubQuery(prevMatch.homeTeam)}__${normalizeClubQuery(prevMatch.awayTeam)}`;
+      mergedByMatchKey.set(key, prevMatch);
+    }
+  }
+  for (const nextMatch of newOcrMatches) {
+    const key = `${normalizeClubQuery(nextMatch.homeTeam)}__${normalizeClubQuery(nextMatch.awayTeam)}`;
+    const prev = mergedByMatchKey.get(key);
+    if (!prev || (!prev.homeWinOdds1xBet && nextMatch.homeWinOdds1xBet)) {
+      mergedByMatchKey.set(key, nextMatch);
+    }
+  }
+  const ocrMatches = Array.from(mergedByMatchKey.values());
 
   // Clear old saved picks & constructor cache for this date so Bet Constructor pairs ONLY from screenshot matches
   delete savedBetConstructorCache[targetThaiInfo.dateKey];
@@ -7393,6 +7477,7 @@ async function applyOcrExtractedMatchesToCentralDb(
     capturedAt: new Date().toISOString(),
     summaryThai: ocrSummaryThai,
     variationIndex: 0,
+    mediaGroupId: mediaGroupId || undefined,
     matches: ocrMatches,
   };
 
@@ -7409,10 +7494,23 @@ async function applyOcrExtractedMatchesToCentralDb(
   savePersistedState();
   await flushKVSave();
 
+  const effectiveExtracted: ExtractedOneXBetOcrMatch[] = canMergeWithSameAlbum
+    ? ocrMatches.map((m) => ({
+        league: m.league,
+        homeTeam: m.homeTeam,
+        awayTeam: m.awayTeam,
+        odds1: m.homeWinOdds1xBet,
+        oddsX: m.drawOdds1xBet,
+        odds2: m.awayWinOdds1xBet,
+        handicapLine: m.hdpLine1xBet,
+        handicapOdds: m.hdpOdds1xBet,
+      }))
+    : extracted;
+
   return {
     dayOffset,
     thaiInfo: targetThaiInfo,
-    extracted,
+    extracted: effectiveExtracted,
     matches: ocrMatches,
     tip: updatedTip,
   };
@@ -7605,7 +7703,8 @@ const pendingTelegramPhotoGroups = new Map<string, PendingPhotoAlbumEntry>();
 async function processTelegramOcrPhotoBatch(
   chatId: string | number,
   files: Array<{ fileId: string; mimeHint?: string }>,
-  caption: string
+  caption: string,
+  mediaGroupId?: string
 ): Promise<{ handled: boolean; action: string }> {
   try {
     const uniqueFiles = Array.from(new Map(files.map((f) => [f.fileId, f])).values()).slice(0, 6);
@@ -7624,7 +7723,7 @@ async function processTelegramOcrPhotoBatch(
       return { handled: true, action: 'photo_ocr_empty' };
     }
 
-    const applied = await applyOcrExtractedMatchesToCentralDb(extracted, caption);
+    const applied = await applyOcrExtractedMatchesToCentralDb(extracted, caption, mediaGroupId);
     const htmlReply = formatOcrResultTelegramHtml(applied);
     await sendTelegramInteractiveMessage(chatId, htmlReply, true, 'OCR_RESULT');
     return { handled: true, action: 'photo_ocr_success' };
@@ -7913,8 +8012,8 @@ async function handleTelegramIncomingUpdate(update: any): Promise<{ handled: boo
       };
       entry.promise = (async () => {
         try {
-          await new Promise((resolve) => setTimeout(resolve, 850));
-          return await processTelegramOcrPhotoBatch(entry.chatId, entry.files, entry.caption);
+          await new Promise((resolve) => setTimeout(resolve, 900));
+          return await processTelegramOcrPhotoBatch(entry.chatId, entry.files, entry.caption, mediaGroupId);
         } finally {
           pendingTelegramPhotoGroups.delete(groupKey);
         }
