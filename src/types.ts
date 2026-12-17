@@ -718,15 +718,30 @@ export interface OneXBetFilterReport {
 // --- TELEGRAM & WEB WIN/LOSS TRACKER TYPES ---
 export type BetTrackStatus = 'PENDING' | 'WIN' | 'LOSS' | 'VOID';
 export type BetTrackSourceType = 'OCR_SCREENSHOT' | 'SCHEDULE' | 'CRON' | 'MANUAL';
+export type BetTrackStrategyTier = 'SAFE' | 'VALUE' | 'STANDARD';
+
+export interface BetTrackTeamFixtureRef {
+  teamName: string;
+  opponentName: string;
+  side: 'HOME' | 'AWAY';
+  kickOffTime?: string;
+}
 
 export interface BetTrackRecord {
   betId: string;
+  strategyTier?: BetTrackStrategyTier;
+  pairedBetId?: string;
   dateKey: string;
   createdAt: string;
   settledAt?: string;
+  settledBy?: 'TELEGRAM' | 'WEB' | 'AUTO_CRON';
+  settledScoreSummary?: string;
   matchupSummary: string;
   team1Names: string[];
   team2Names: string[];
+  team1Fixtures?: BetTrackTeamFixtureRef[];
+  team2Fixtures?: BetTrackTeamFixtureRef[];
+  marketId?: string;
   marketLabelThai: string;
   presetLabelThai?: string;
   odds: number;

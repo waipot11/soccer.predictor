@@ -10,6 +10,10 @@
   },
   "crons": [
     {
+      "path": "/api/cron-settle",
+      "schedule": "15 23 * * *"
+    },
+    {
       "path": "/api/cron?source=VERCEL_CRON_0600",
       "schedule": "0 23 * * *"
     },

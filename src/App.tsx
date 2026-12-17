@@ -182,6 +182,24 @@ export default function App() {
     }
   };
 
+  const handleAutoSettlePending = async () => {
+    try {
+      const res = await fetch('/api/tracker/settle-now', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ notifyTelegram: true }),
+      });
+      const data = await res.json();
+      if (data?.summary) setWinLossTracker(data.summary);
+      showToast(
+        data?.message || (res.ok ? 'ตรวจผลโพยค้างเรียบร้อยแล้ว' : 'ตรวจผลโพยไม่สำเร็จ'),
+        res.ok ? 'success' : 'error'
+      );
+    } catch {
+      showToast('เกิดข้อผิดพลาดในการตรวจผลโพยอัตโนมัติ', 'error');
+    }
+  };
+
   const handleQuickSendTelegramFromBanner = async (overrideDayOffset?: SupportedDayOffset): Promise<boolean> => {
     const targetDayOffset = overrideDayOffset ?? selectedDayOffset;
     try {
@@ -1056,6 +1074,7 @@ export default function App() {
               onSettleBet={handleSettleTrackedBet}
               onRecordActiveSlip={handleRecordActiveSlip}
               onRefreshStats={handleRefreshTrackerStats}
+              onAutoSettlePending={handleAutoSettlePending}
             />
           </>
         )}

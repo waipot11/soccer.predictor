@@ -5,6 +5,7 @@ import {
   Minus,
   Plus,
   RefreshCw,
+  SearchCheck,
   X,
 } from 'lucide-react';
 import {
@@ -20,6 +21,7 @@ interface WinLossTrackerCardProps {
   onSettleBet: (betId: string, status: Exclude<BetTrackStatus, 'PENDING'>) => Promise<void>;
   onRecordActiveSlip: (status?: BetTrackStatus) => Promise<void>;
   onRefreshStats: () => Promise<void>;
+  onAutoSettlePending?: () => Promise<void>;
 }
 
 const SOURCE_LABEL: Record<BetTrackSourceType, string> = {
@@ -62,12 +64,14 @@ export const WinLossTrackerCard: React.FC<WinLossTrackerCardProps> = ({
   onSettleBet,
   onRecordActiveSlip,
   onRefreshStats,
+  onAutoSettlePending,
 }) => {
   const [periodMode, setPeriodMode] = useState<'WEEKLY' | 'ALL_TIME'>('WEEKLY');
   const [statusFilter, setStatusFilter] = useState<'ALL' | BetTrackStatus>('ALL');
   const [busyBetId, setBusyBetId] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [isCreating, setIsCreating] = useState<boolean>(false);
+  const [isAutoSettling, setIsAutoSettling] = useState<boolean>(false);
 
   const activeStats = useMemo(() => {
     if (!summary) return null;
@@ -120,6 +124,16 @@ export const WinLossTrackerCard: React.FC<WinLossTrackerCardProps> = ({
       await onRecordActiveSlip('PENDING');
     } finally {
       setIsCreating(false);
+    }
+  };
+
+  const handleAutoSettleClick = async () => {
+    if (!onAutoSettlePending) return;
+    try {
+      setIsAutoSettling(true);
+      await onAutoSettlePending();
+    } finally {
+      setIsAutoSettling(false);
     }
   };
 
@@ -191,6 +205,19 @@ export const WinLossTrackerCard: React.FC<WinLossTrackerCardProps> = ({
                 สะสมทั้งหมด
               </button>
             </div>
+
+            {onAutoSettlePending && (
+              <button
+                type="button"
+                onClick={handleAutoSettleClick}
+                disabled={isAutoSettling || !activeStats || activeStats.pendingBets === 0}
+                title="ตรวจผลบอลจริงและเคลียร์โพยที่รอผล"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-800/80 hover:bg-slate-800 text-slate-200 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <SearchCheck className="w-3.5 h-3.5 text-emerald-400" />
+                <span>{isAutoSettling ? 'กำลังตรวจผล...' : 'ตรวจผลโพยค้าง'}</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -456,11 +483,22 @@ export const WinLossTrackerCard: React.FC<WinLossTrackerCardProps> = ({
                         className="hover:bg-slate-800/35 transition-colors"
                       >
                         <td className="py-2.5 px-4 align-top whitespace-nowrap">
-                          <div className="font-mono font-semibold text-slate-200 tabular-nums">
-                            {rec.betId}
+                          <div className="flex items-center gap-1.5 font-mono font-semibold text-slate-200 tabular-nums">
+                            <span>{rec.betId}</span>
+                            {rec.strategyTier === 'SAFE' && (
+                              <span className="font-sans text-[11px] font-semibold text-emerald-400">
+                                · เน้นชัวร์
+                              </span>
+                            )}
+                            {rec.strategyTier === 'VALUE' && (
+                              <span className="font-sans text-[11px] font-semibold text-amber-400">
+                                · ค่าน้ำสูง
+                              </span>
+                            )}
                           </div>
                           <div className="text-[11px] text-slate-500 tabular-nums">
                             {formatShortTime(rec.createdAt)} · {SOURCE_LABEL[rec.sourceType]}
+                            {rec.settledBy === 'AUTO_CRON' ? ' · ตรวจอัตโนมัติ' : ''}
                           </div>
                         </td>
                         <td className="py-2.5 px-4 align-top min-w-[240px]">
@@ -471,6 +509,11 @@ export const WinLossTrackerCard: React.FC<WinLossTrackerCardProps> = ({
                             {rec.marketLabelThai}
                             {rec.presetLabelThai ? ` · ${rec.presetLabelThai}` : ''}
                           </div>
+                          {rec.settledScoreSummary && (
+                            <div className="text-[11px] text-slate-300 font-mono tabular-nums mt-0.5">
+                              สกอร์จริง: {rec.settledScoreSummary}
+                            </div>
+                          )}
                         </td>
                         <td className="py-2.5 px-4 align-top text-right font-mono font-semibold text-amber-300 tabular-nums whitespace-nowrap">
                           @{rec.odds.toFixed(2)}

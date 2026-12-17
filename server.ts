@@ -81,6 +81,8 @@ import type {
   BetTrackRecord,
   BetTrackSourceType,
   BetTrackStatus,
+  BetTrackStrategyTier,
+  BetTrackTeamFixtureRef,
   WinLossDailyBucket,
   WinLossPeriodStats,
   WinLossTrackerSummary,
@@ -572,6 +574,17 @@ let activeSyncedRound: ActiveSyncedRoundInfo = {
   sourceType: 'SCHEDULE',
 };
 
+function normalizeBetTrackTeamFixtureRef(raw: any, defaultSide: 'HOME' | 'AWAY'): BetTrackTeamFixtureRef | null {
+  if (!raw || typeof raw !== 'object' || !raw.teamName) return null;
+  const sideRaw = String(raw.side || defaultSide).toUpperCase();
+  return {
+    teamName: String(raw.teamName),
+    opponentName: String(raw.opponentName || ''),
+    side: sideRaw === 'AWAY' ? 'AWAY' : 'HOME',
+    kickOffTime: raw.kickOffTime ? String(raw.kickOffTime) : undefined,
+  };
+}
+
 function normalizeBetTrackRecord(raw: any): BetTrackRecord | null {
   if (!raw || typeof raw !== 'object' || !raw.betId) return null;
   const statusRaw = String(raw.status || 'PENDING').toUpperCase();
@@ -589,16 +602,51 @@ function normalizeBetTrackRecord(raw: any): BetTrackRecord | null {
       ? sourceRaw
       : 'SCHEDULE';
 
+  const tierRaw = String(raw.strategyTier || '').toUpperCase();
+  const strategyTier: BetTrackStrategyTier | undefined =
+    tierRaw === 'SAFE' || tierRaw === 'VALUE' || tierRaw === 'STANDARD'
+      ? tierRaw
+      : String(raw.betId).startsWith('SAFE-')
+      ? 'SAFE'
+      : String(raw.betId).startsWith('VALUE-')
+      ? 'VALUE'
+      : undefined;
+
+  const settledByRaw = String(raw.settledBy || '').toUpperCase();
+  const settledBy: BetTrackRecord['settledBy'] =
+    settledByRaw === 'AUTO_CRON' || settledByRaw === 'TELEGRAM' || settledByRaw === 'WEB'
+      ? settledByRaw
+      : settledByRaw === 'MANUAL_TELEGRAM'
+      ? 'TELEGRAM'
+      : settledByRaw === 'MANUAL_WEB'
+      ? 'WEB'
+      : undefined;
+
   return {
     betId: String(raw.betId),
     dateKey: String(raw.dateKey || computeThaiBettingDate(Date.now(), 0).dateKey),
     createdAt: String(raw.createdAt || new Date().toISOString()),
     settledAt: raw.settledAt ? String(raw.settledAt) : undefined,
+    settledBy,
+    settledScoreSummary: raw.settledScoreSummary ? String(raw.settledScoreSummary) : undefined,
     matchupSummary: String(raw.matchupSummary || '1xBet ตัวสร้างเดิมพัน'),
     team1Names: Array.isArray(raw.team1Names) ? raw.team1Names.map(String) : [],
     team2Names: Array.isArray(raw.team2Names) ? raw.team2Names.map(String) : [],
+    team1Fixtures: Array.isArray(raw.team1Fixtures)
+      ? raw.team1Fixtures
+          .map((item: any) => normalizeBetTrackTeamFixtureRef(item, 'HOME'))
+          .filter((item: BetTrackTeamFixtureRef | null): item is BetTrackTeamFixtureRef => Boolean(item))
+      : undefined,
+    team2Fixtures: Array.isArray(raw.team2Fixtures)
+      ? raw.team2Fixtures
+          .map((item: any) => normalizeBetTrackTeamFixtureRef(item, 'AWAY'))
+          .filter((item: BetTrackTeamFixtureRef | null): item is BetTrackTeamFixtureRef => Boolean(item))
+      : undefined,
+    marketId: raw.marketId ? String(raw.marketId) : undefined,
     marketLabelThai: String(raw.marketLabelThai || 'ทีม 1 ชนะ'),
     presetLabelThai: raw.presetLabelThai ? String(raw.presetLabelThai) : undefined,
+    strategyTier,
+    pairedBetId: raw.pairedBetId ? String(raw.pairedBetId) : undefined,
     odds,
     expectedHitProb: typeof raw.expectedHitProb === 'number' ? raw.expectedHitProb : undefined,
     sourceType,
@@ -610,9 +658,10 @@ function normalizeBetTrackRecord(raw: any): BetTrackRecord | null {
   };
 }
 
-function generateNextBetTrackId(dateKey: string): string {
+function generateNextBetTrackId(dateKey: string, strategyTier: BetTrackStrategyTier = 'STANDARD'): string {
   const compactDate = (dateKey || computeThaiBettingDate(Date.now(), 0).dateKey).replace(/[^0-9]/g, '').slice(0, 8);
-  const prefix = `BET-${compactDate}-`;
+  const tag = strategyTier === 'SAFE' ? 'SAFE' : strategyTier === 'VALUE' ? 'VALUE' : 'BET';
+  const prefix = `${tag}-${compactDate}-`;
   let maxSeq = 0;
   for (const rec of betTrackRecords) {
     if (rec.betId.startsWith(prefix)) {
@@ -624,19 +673,78 @@ function generateNextBetTrackId(dateKey: string): string {
   return `${prefix}${nextSeq}`;
 }
 
-function createBetTrackRecordFromTip(
-  tip: CorrectScoreTip,
-  options?: { dateKey?: string; sourceType?: BetTrackSourceType }
+function createBetTrackRecordFromEvaluation(
+  bc: BetConstructorEvaluation,
+  options?: {
+    dateKey?: string;
+    sourceType?: BetTrackSourceType;
+    strategyTier?: BetTrackStrategyTier;
+    pairedBetId?: string;
+  }
 ): BetTrackRecord {
   const dateKey = options?.dateKey || computeThaiBettingDate(Date.now(), 0).dateKey;
-  const betId = generateNextBetTrackId(dateKey);
+  const strategyTier: BetTrackStrategyTier = options?.strategyTier || 'STANDARD';
+  const betId = generateNextBetTrackId(dateKey, strategyTier);
+  const team1Names = bc.team1.map((t) => t.teamName);
+  const team2Names = bc.team2.map((t) => t.teamName);
+  const team1Fixtures: BetTrackTeamFixtureRef[] = bc.team1.map((t) => ({
+    teamName: t.teamName,
+    opponentName: t.opponentName,
+    side: t.side,
+    kickOffTime: t.kickOffTime,
+  }));
+  const team2Fixtures: BetTrackTeamFixtureRef[] = bc.team2.map((t) => ({
+    teamName: t.teamName,
+    opponentName: t.opponentName,
+    side: t.side,
+    kickOffTime: t.kickOffTime,
+  }));
+
+  const record: BetTrackRecord = {
+    betId,
+    dateKey,
+    createdAt: new Date().toISOString(),
+    matchupSummary: `ทีม 1 [${team1Names.join(' + ')}] VS ทีม 2 [${team2Names.join(' + ')}]`,
+    team1Names,
+    team2Names,
+    team1Fixtures,
+    team2Fixtures,
+    marketId: bc.primaryMarket.id,
+    marketLabelThai: bc.primaryMarket.labelThai,
+    presetLabelThai: bc.presetLabelThai,
+    strategyTier,
+    pairedBetId: options?.pairedBetId,
+    odds: Number(Math.max(1.01, Number(bc.primaryMarket.odds || 1.70)).toFixed(2)),
+    expectedHitProb: Number(Number(bc.primaryMarket.probability || 58).toFixed(1)),
+    sourceType: options?.sourceType || (bc.isOcrSource ? 'OCR_SCREENSHOT' : 'SCHEDULE'),
+    status: 'PENDING',
+    profitUnits: 0,
+  };
+
+  betTrackRecords.unshift(record);
+  if (betTrackRecords.length > 150) {
+    betTrackRecords = betTrackRecords.slice(0, 150);
+  }
+  return record;
+}
+
+function createBetTrackRecordFromTip(
+  tip: CorrectScoreTip,
+  options?: { dateKey?: string; sourceType?: BetTrackSourceType; strategyTier?: BetTrackStrategyTier }
+): BetTrackRecord {
+  const dateKey = options?.dateKey || computeThaiBettingDate(Date.now(), 0).dateKey;
+  const strategyTier: BetTrackStrategyTier = options?.strategyTier || 'STANDARD';
+  const betId = generateNextBetTrackId(dateKey, strategyTier);
   const bc = tip.betConstructor;
   const m = tip.selectedMatch;
   const slip = tip.betBuilderSlip || m.activeBetBuilder;
 
   let team1Names: string[] = [];
   let team2Names: string[] = [];
+  let team1Fixtures: BetTrackTeamFixtureRef[] = [];
+  let team2Fixtures: BetTrackTeamFixtureRef[] = [];
   let matchupSummary = `${m.homeTeam} vs ${m.awayTeam}`;
+  let marketId: string | undefined;
   let marketLabelThai = m.recommendedPick || 'ทีม 1 ชนะ';
   let presetLabelThai: string | undefined;
   let odds = Number(m.decimalOdds || 1.70);
@@ -645,7 +753,20 @@ function createBetTrackRecordFromTip(
   if (bc && bc.isValid) {
     team1Names = bc.team1.map((t) => t.teamName);
     team2Names = bc.team2.map((t) => t.teamName);
+    team1Fixtures = bc.team1.map((t) => ({
+      teamName: t.teamName,
+      opponentName: t.opponentName,
+      side: t.side,
+      kickOffTime: t.kickOffTime,
+    }));
+    team2Fixtures = bc.team2.map((t) => ({
+      teamName: t.teamName,
+      opponentName: t.opponentName,
+      side: t.side,
+      kickOffTime: t.kickOffTime,
+    }));
     matchupSummary = `ทีม 1 [${team1Names.join(' + ')}] VS ทีม 2 [${team2Names.join(' + ')}]`;
+    marketId = bc.primaryMarket.id;
     marketLabelThai = bc.primaryMarket.labelThai;
     presetLabelThai = bc.presetLabelThai;
     odds = Number(bc.primaryMarket.odds || 1.70);
@@ -653,6 +774,22 @@ function createBetTrackRecordFromTip(
   } else {
     team1Names = [m.homeTeam];
     team2Names = [m.awayTeam];
+    team1Fixtures = [
+      {
+        teamName: m.homeTeam,
+        opponentName: m.awayTeam,
+        side: 'HOME',
+        kickOffTime: m.kickOffTime,
+      },
+    ];
+    team2Fixtures = [
+      {
+        teamName: m.awayTeam,
+        opponentName: m.homeTeam,
+        side: 'AWAY',
+        kickOffTime: m.kickOffTime,
+      },
+    ];
     if (slip && slip.selectedLegs.length > 0) {
       marketLabelThai = slip.selectedLegs.map((l) => l.labelThai).join(' + ');
       odds = Number(slip.combinedOdds || odds);
@@ -667,8 +804,12 @@ function createBetTrackRecordFromTip(
     matchupSummary,
     team1Names,
     team2Names,
+    team1Fixtures,
+    team2Fixtures,
+    marketId,
     marketLabelThai,
     presetLabelThai,
+    strategyTier,
     odds: Number(Math.max(1.01, odds).toFixed(2)),
     expectedHitProb: Number(expectedHitProb.toFixed(1)),
     sourceType: options?.sourceType || (bc?.isOcrSource ? 'OCR_SCREENSHOT' : 'SCHEDULE'),
@@ -791,7 +932,8 @@ function computeWinLossTrackerSummary(): WinLossTrackerSummary {
 
 function settleBetTrackRecord(
   betId: string,
-  nextStatus: Exclude<BetTrackStatus, 'PENDING'>
+  nextStatus: Exclude<BetTrackStatus, 'PENDING'>,
+  meta?: { settledBy?: BetTrackRecord['settledBy']; settledScoreSummary?: string }
 ): { ok: boolean; alreadySettled?: boolean; record?: BetTrackRecord } {
   const record = betTrackRecords.find((r) => r.betId === betId);
   if (!record) return { ok: false };
@@ -800,6 +942,8 @@ function settleBetTrackRecord(
   }
   record.status = nextStatus;
   record.settledAt = new Date().toISOString();
+  if (meta?.settledBy) record.settledBy = meta.settledBy;
+  if (meta?.settledScoreSummary) record.settledScoreSummary = meta.settledScoreSummary;
   record.profitUnits =
     nextStatus === 'WIN'
       ? Number(Math.max(0.01, record.odds - 1).toFixed(2))
@@ -823,12 +967,27 @@ function buildBetTrackSettlementFooterHtml(record: BetTrackRecord): string {
       ? `❌ <b>หลุด (${unitsText})</b>`
       : `➖ <b>ยก/คืนทุน (${unitsText})</b>`;
 
-  return [
+  const tierPrefix =
+    record.strategyTier === 'SAFE'
+      ? '🛡️ โพย 1 (เน้นชัวร์) · '
+      : record.strategyTier === 'VALUE'
+      ? '🚀 โพย 2 (ค่าน้ำสูง) · '
+      : '';
+  const sourceMethodLabel =
+    record.settledBy === 'AUTO_CRON' ? '🤖 ตรวจผลอัตโนมัติ' : '🕒 บันทึกผลเมื่อ';
+
+  const lines = [
     ``,
     `━━━━━━━━━━━━━━━━━━━━`,
-    `📌 <b>สถานะโพย [${escapeTelegramHtml(record.betId)}]:</b> ${statusLine}`,
-    `🕒 <i>บันทึกผลเมื่อ ${escapeTelegramHtml(formatThaiDateAndClock(record.settledAt || new Date().toISOString()))}</i>`,
-  ].join('\n');
+    `📌 <b>${tierPrefix}สถานะโพย [${escapeTelegramHtml(record.betId)}]:</b> ${statusLine}`,
+  ];
+  if (record.settledScoreSummary) {
+    lines.push(`⚽ <b>สกอร์จริง:</b> ${escapeTelegramHtml(record.settledScoreSummary)}`);
+  }
+  lines.push(
+    `<i>${sourceMethodLabel} ${escapeTelegramHtml(formatThaiDateAndClock(record.settledAt || new Date().toISOString()))}</i>`
+  );
+  return lines.join('\n');
 }
 
 function formatTelegramWinLossStatsHtml(summary: WinLossTrackerSummary): string {
@@ -2161,6 +2320,252 @@ function buildBetConstructorPresetsForPool(pool: MatchFixture[]): {
       '3V3_FORTRESS': eval3v3,
     },
     defaultEvaluation,
+  };
+}
+
+function buildMultiStrategyOcrEvaluations(
+  pool: MatchFixture[],
+  variationIndex: number = 0
+): {
+  safeEval: BetConstructorEvaluation;
+  valueEval: BetConstructorEvaluation;
+} | null {
+  const validMatches = pool.filter((m) => m && !m.id.startsWith('needs-live-sync-'));
+  if (validMatches.length < 2) return null;
+
+  const isOcrPool = validMatches.some((m) => m.id?.startsWith('ocr-1xbet-'));
+  const slots = extractBetConstructorTeamSlots(validMatches);
+  if (slots.length < 2) return null;
+
+  const scoreTeam1 = (s: BetConstructorTeamSlot): number => {
+    let sc = s.side === 'HOME' ? 35 : -20;
+    const winP = s.impliedWinProb ?? 50;
+    const hdp = s.hdpSpreadAbs ?? 0;
+    if (winP >= 68) sc += 44;
+    else if (winP >= 55) sc += 26;
+    else if (winP >= 45) sc += 10;
+    else sc -= 18;
+    if (hdp >= 1.25) sc += 32;
+    else if (hdp >= 0.75) sc += 16;
+    if (s.expectedGoals >= 1.95) sc += 34;
+    else if (s.expectedGoals >= 1.55) sc += 16;
+    return sc;
+  };
+
+  const scoreTeam2 = (s: BetConstructorTeamSlot): number => {
+    let sc = s.side === 'AWAY' ? 35 : -20;
+    const scoreThreat = s.impliedScoreProb ?? 65;
+    const winP = s.impliedWinProb ?? 35;
+    const hdp = s.hdpSpreadAbs ?? 0;
+    if (scoreThreat < 35) sc += 42;
+    else if (s.expectedGoals <= 0.85) sc += 28;
+    else if (s.expectedGoals <= 1.15) sc += 12;
+    else sc -= 16;
+    if (hdp >= 1.25) sc += 32;
+    else if (hdp >= 0.75) sc += 16;
+    if (winP <= 24) sc += 18;
+    return sc;
+  };
+
+  const sortedT1 = [...slots].sort((a, b) => scoreTeam1(b) - scoreTeam1(a));
+  const sortedT2 = [...slots].sort((a, b) => scoreTeam2(b) - scoreTeam2(a));
+
+  const buildPairings = (t1Count: number, t2Count: number, maxCombos: number): Array<{ t1: string[]; t2: string[] }> => {
+    const out: Array<{ t1: string[]; t2: string[] }> = [];
+    const seen = new Set<string>();
+    const t1Cands = sortedT1.slice(0, Math.min(sortedT1.length, 8));
+    const t2Cands = sortedT2.slice(0, Math.min(sortedT2.length, 8));
+
+    const t1Sets: BetConstructorTeamSlot[][] = [];
+    if (t1Count === 1) {
+      for (const a of t1Cands) t1Sets.push([a]);
+    } else {
+      for (let i = 0; i < t1Cands.length; i++) {
+        for (let j = i + 1; j < t1Cands.length; j++) {
+          if (t1Cands[i].matchId === t1Cands[j].matchId) continue;
+          t1Sets.push([t1Cands[i], t1Cands[j]]);
+        }
+      }
+    }
+
+    const t2Sets: BetConstructorTeamSlot[][] = [];
+    if (t2Count === 1) {
+      for (const a of t2Cands) t2Sets.push([a]);
+    } else {
+      for (let i = 0; i < t2Cands.length; i++) {
+        for (let j = i + 1; j < t2Cands.length; j++) {
+          if (t2Cands[i].matchId === t2Cands[j].matchId) continue;
+          t2Sets.push([t2Cands[i], t2Cands[j]]);
+        }
+      }
+    }
+
+    for (const s1 of t1Sets) {
+      const m1 = new Set(s1.map((x) => x.matchId));
+      for (const s2 of t2Sets) {
+        if (s2.some((x) => m1.has(x.matchId))) continue;
+        const t1Ids = s1.map((x) => x.slotId).sort();
+        const t2Ids = s2.map((x) => x.slotId).sort();
+        const key = `${t1Ids.join(',')}|${t2Ids.join(',')}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({ t1: s1.map((x) => x.slotId), t2: s2.map((x) => x.slotId) });
+        if (out.length >= maxCombos) return out;
+      }
+    }
+    return out;
+  };
+
+  const evaluateForTargetBand = (
+    pair: { t1: string[]; t2: string[] },
+    targetMin: number,
+    targetMax: number,
+    presetKey: BetConstructorPresetKey,
+    presetLabelThai: string,
+    preferConservative: boolean
+  ): { evaluation: BetConstructorEvaluation; score: number } | null => {
+    const baseEval = evaluateBetConstructor(
+      validMatches,
+      pair.t1,
+      pair.t2,
+      undefined,
+      presetKey,
+      presetLabelThai,
+      undefined,
+      { minOddsOverride: targetMin, isOcrSource: isOcrPool }
+    );
+    if (!baseEval.isValid) return null;
+
+    const duelIds = new Set(
+      baseEval.team1TotalXg >= baseEval.team2TotalXg
+        ? ['bc-w1', 'bc-hdp-t1-05', 'bc-hdp-t1-10', 'bc-hdp-t1-15', 'bc-hdp-t1-25', 'bc-1x']
+        : ['bc-w2', 'bc-hdp-t2-p15', 'bc-x2', 'bc-tot-o25', 'bc-tot-o35']
+    );
+    const preferredCandidates = baseEval.allMarkets.filter(
+      (m) => duelIds.has(m.id) || (!preferConservative && m.marketGroup === 'TOTAL_GOALS')
+    );
+    const poolMarkets = preferredCandidates.length > 0 ? preferredCandidates : baseEval.allMarkets;
+
+    const targetMid = (targetMin + targetMax) / 2;
+    const rankedMarkets = [...poolMarkets].sort((a, b) => {
+      const inBandA = a.odds >= targetMin && a.odds <= targetMax ? 1 : 0;
+      const inBandB = b.odds >= targetMin && b.odds <= targetMax ? 1 : 0;
+      if (inBandA !== inBandB) return inBandB - inBandA;
+
+      const nearBandA = a.odds >= targetMin - 0.12 && a.odds <= targetMax + 0.18 ? 1 : 0;
+      const nearBandB = b.odds >= targetMin - 0.12 && b.odds <= targetMax + 0.18 ? 1 : 0;
+      if (nearBandA !== nearBandB) return nearBandB - nearBandA;
+
+      const duelBonusA = duelIds.has(a.id) ? 20 : -15;
+      const duelBonusB = duelIds.has(b.id) ? 20 : -15;
+      const distA = Math.abs(a.odds - targetMid);
+      const distB = Math.abs(b.odds - targetMid);
+      const sA = a.probability * (preferConservative ? 1.15 : 0.75) + a.edgePercent * 1.2 - distA * 22 + duelBonusA;
+      const sB = b.probability * (preferConservative ? 1.15 : 0.75) + b.edgePercent * 1.2 - distB * 22 + duelBonusB;
+      return sB - sA;
+    });
+
+    const chosenMarket = rankedMarkets[0];
+    if (!chosenMarket) return null;
+
+    const finalEval = evaluateBetConstructor(
+      validMatches,
+      pair.t1,
+      pair.t2,
+      chosenMarket.id,
+      presetKey,
+      presetLabelThai,
+      undefined,
+      { minOddsOverride: targetMin, isOcrSource: isOcrPool }
+    );
+    const xgGap = finalEval.team1TotalXg - finalEval.team2TotalXg;
+    const inBand = finalEval.primaryMarket.odds >= targetMin && finalEval.primaryMarket.odds <= targetMax ? 45 : 0;
+    const distPenalty = Math.abs(finalEval.primaryMarket.odds - targetMid) * 18;
+    const legBonus = preferConservative ? (pair.t1.length === 1 && pair.t2.length === 1 ? 8 : 4) : pair.t1.length === 2 && pair.t2.length === 2 ? 16 : 0;
+    const score =
+      inBand +
+      finalEval.primaryMarket.probability * (preferConservative ? 1.1 : 0.8) +
+      finalEval.primaryMarket.edgePercent * 1.3 +
+      Math.max(0, xgGap) * (preferConservative ? 12 : 7) +
+      legBonus -
+      distPenalty;
+
+    return { evaluation: finalEval, score };
+  };
+
+  // 1) Safe Pick: 1 vs 1 or 2 vs 1 targeting @1.65 - @1.90
+  const safePairs = [...buildPairings(1, 1, 16), ...buildPairings(2, 1, 12)];
+  const safeCandidates = safePairs
+    .map((p) => {
+      const label =
+        p.t1.length === 2
+          ? '2 vs 1 เน้นชัวร์ (Safe Pick | @1.65–@1.90)'
+          : '1 vs 1 เน้นชัวร์ (Safe Pick | @1.65–@1.90)';
+      return evaluateForTargetBand(p, 1.65, 1.90, p.t1.length === 2 ? 'CUSTOM' : '1V1_DUEL', label, true);
+    })
+    .filter((x): x is { evaluation: BetConstructorEvaluation; score: number } => Boolean(x))
+    .sort((a, b) => b.score - a.score);
+
+  const safePicked =
+    safeCandidates[variationIndex > 0 && safeCandidates.length > 1 ? variationIndex % Math.min(3, safeCandidates.length) : 0]
+      ?.evaluation ||
+    buildBetConstructorPresetsForPool(validMatches).presets['1V1_DUEL'];
+
+  const safeSig = `${safePicked.team1.map((t) => t.slotId).sort().join(',')}|${safePicked.team2
+    .map((t) => t.slotId)
+    .sort()
+    .join(',')}|${safePicked.primaryMarket.id}`;
+
+  // 2) Value Pick: 2 vs 2 (or 2 vs 1 / 1 vs 1 step-up) targeting @2.10 - @2.60
+  const valuePairs2v2 = buildPairings(2, 2, 18);
+  const valuePairs =
+    valuePairs2v2.length > 0
+      ? valuePairs2v2
+      : [...buildPairings(2, 1, 12), ...buildPairings(1, 2, 8), ...buildPairings(1, 1, 12)];
+
+  const valueCandidates = valuePairs
+    .map((p) => {
+      const label =
+        p.t1.length === 2 && p.t2.length === 2
+          ? '2 vs 2 เน้นค่าน้ำสูง (Value Pick | @2.10–@2.60)'
+          : `${p.t1.length} vs ${p.t2.length} เน้นค่าน้ำสูง (Value Pick | @2.10–@2.60)`;
+      return evaluateForTargetBand(p, 2.10, 2.60, p.t1.length === 2 && p.t2.length === 2 ? '2V2_SUPER98' : 'CUSTOM', label, false);
+    })
+    .filter((x): x is { evaluation: BetConstructorEvaluation; score: number } => {
+      if (!x) return false;
+      const sig = `${x.evaluation.team1.map((t) => t.slotId).sort().join(',')}|${x.evaluation.team2
+        .map((t) => t.slotId)
+        .sort()
+        .join(',')}|${x.evaluation.primaryMarket.id}`;
+      return sig !== safeSig;
+    })
+    .sort((a, b) => b.score - a.score);
+
+  let valuePicked =
+    valueCandidates[variationIndex > 0 && valueCandidates.length > 1 ? variationIndex % Math.min(3, valueCandidates.length) : 0]
+      ?.evaluation;
+
+  if (!valuePicked) {
+    const fallback2v2 = buildBetConstructorPresetsForPool(validMatches).presets['2V2_SUPER98'];
+    const altMarket =
+      fallback2v2.allMarkets.find((m) => m.id !== safePicked.primaryMarket.id && m.odds >= 2.0) ||
+      fallback2v2.allMarkets.find((m) => m.id !== safePicked.primaryMarket.id) ||
+      fallback2v2.primaryMarket;
+    valuePicked = evaluateBetConstructor(
+      validMatches,
+      fallback2v2.team1.map((t) => t.slotId),
+      fallback2v2.team2.map((t) => t.slotId),
+      altMarket.id,
+      '2V2_SUPER98',
+      '2 vs 2 เน้นค่าน้ำสูง (Value Pick | @2.10–@2.60)',
+      undefined,
+      { minOddsOverride: 2.10, isOcrSource: isOcrPool }
+    );
+  }
+
+  return {
+    safeEval: safePicked,
+    valueEval: valuePicked,
   };
 }
 
@@ -5466,23 +5871,38 @@ async function sendTelegramPlainWarning(messageText: string): Promise<void> {
 
 function buildTelegramInlineKeyboard(
   mode: 'MAIN' | 'FILTER' | 'OCR_RESULT' | 'SETTLED_SLIP' = 'MAIN',
-  options?: { betId?: string }
+  options?: { betId?: string; safeBetId?: string; valueBetId?: string }
 ) {
-  const trackingRow = options?.betId
-    ? [
-        [
-          { text: '✅ เข้า (Win)', callback_data: `track_win_${options.betId}` },
-          { text: '❌ หลุด (Loss)', callback_data: `track_loss_${options.betId}` },
-          { text: '➖ ยก/คืนทุน (Void)', callback_data: `track_void_${options.betId}` },
-        ],
-      ]
-    : [];
+  const trackingRows: Array<Array<{ text: string; callback_data: string }>> = [];
+  if (options?.safeBetId || options?.valueBetId) {
+    if (options.safeBetId) {
+      trackingRows.push([
+        { text: '✅ โพย 1 เข้า', callback_data: `track_win_${options.safeBetId}` },
+        { text: '❌ โพย 1 หลุด', callback_data: `track_loss_${options.safeBetId}` },
+        { text: '➖ โพย 1 ยก', callback_data: `track_void_${options.safeBetId}` },
+      ]);
+    }
+    if (options.valueBetId) {
+      trackingRows.push([
+        { text: '✅ โพย 2 เข้า', callback_data: `track_win_${options.valueBetId}` },
+        { text: '❌ โพย 2 หลุด', callback_data: `track_loss_${options.valueBetId}` },
+        { text: '➖ โพย 2 ยก', callback_data: `track_void_${options.valueBetId}` },
+      ]);
+    }
+  } else if (options?.betId) {
+    trackingRows.push([
+      { text: '✅ เข้า (Win)', callback_data: `track_win_${options.betId}` },
+      { text: '❌ หลุด (Loss)', callback_data: `track_loss_${options.betId}` },
+      { text: '➖ ยก/คืนทุน (Void)', callback_data: `track_void_${options.betId}` },
+    ]);
+  }
 
   if (mode === 'SETTLED_SLIP') {
     return {
       inline_keyboard: [
         [
           { text: '📊 สถิติเข้า-หลุด (รายสัปดาห์)', callback_data: 'kickai:stats' },
+          { text: '🔍 ตรวจผลโพยค้าง (/settle)', callback_data: 'kickai:settle' },
         ],
         [
           { text: '📅 ดึงคู่แข่งวันนี้', callback_data: 'kickai:today' },
@@ -5516,7 +5936,7 @@ function buildTelegramInlineKeyboard(
   if (mode === 'OCR_RESULT') {
     return {
       inline_keyboard: [
-        ...trackingRow,
+        ...trackingRows,
         [
           { text: '🔄 ซิงค์เข้าหน้าเว็บแอป', callback_data: 'kickai:syncweb' },
           { text: '🎲 วิเคราะห์ใหม่', callback_data: 'kickai:reanalyze_ocr' },
@@ -5526,15 +5946,15 @@ function buildTelegramInlineKeyboard(
           { text: '📊 สถิติเข้า-หลุด (รายสัปดาห์)', callback_data: 'kickai:stats' },
         ],
         [
+          { text: '🔍 ตรวจผลโพยค้าง (/settle)', callback_data: 'kickai:settle' },
           { text: '📅 ดึงคู่แข่งวันนี้', callback_data: 'kickai:today' },
-          { text: '⏭️ โหลดข้อมูลรอบถัดไป (+1 วัน)', callback_data: 'kickai:nextday' },
         ],
       ],
     };
   }
   return {
     inline_keyboard: [
-      ...trackingRow,
+      ...trackingRows,
       [
         { text: '📅 ดึงคู่แข่งวันนี้', callback_data: 'kickai:today' },
         { text: '⏭️ โหลดข้อมูลรอบถัดไป (+1 วัน)', callback_data: 'kickai:nextday' },
@@ -5549,6 +5969,9 @@ function buildTelegramInlineKeyboard(
       ],
       [
         { text: '📊 สถิติเข้า-หลุด (รายสัปดาห์)', callback_data: 'kickai:stats' },
+        { text: '🔍 ตรวจผลโพยค้าง (/settle)', callback_data: 'kickai:settle' },
+      ],
+      [
         { text: '📋 ตารางวันนี้ + พรุ่งนี้', callback_data: 'kickai:list' },
       ],
     ],
@@ -5563,12 +5986,39 @@ async function editTelegramTrackedSlipMessage(
 ): Promise<boolean> {
   const creds = getEffectiveTelegramCredentials();
   if (!creds.botToken || !targetChatId || !messageId) return false;
+  const pairedRecord = record.pairedBetId
+    ? betTrackRecords.find((r) => r.betId === record.pairedBetId)
+    : undefined;
+
   const baseHtml =
     record.telegramMessageHtml ||
-    (fallbackPlainText ? escapeTelegramHtml(fallbackPlainText) : `🆔 <b>รหัสโพย:</b> <code>${escapeTelegramHtml(record.betId)}</code>\n📌 <b>คู่:</b> ${escapeTelegramHtml(record.matchupSummary)}`);
+    pairedRecord?.telegramMessageHtml ||
+    (fallbackPlainText
+      ? escapeTelegramHtml(fallbackPlainText)
+      : `🆔 <b>รหัสโพย:</b> <code>${escapeTelegramHtml(record.betId)}</code>\n📌 <b>คู่:</b> ${escapeTelegramHtml(
+          record.matchupSummary
+        )}`);
+
   const footer = buildBetTrackSettlementFooterHtml(record);
-  const fullHtml = baseHtml.includes('สถานะโพย [') ? baseHtml : `${baseHtml}${footer}`;
-  const trimmedHtml = fullHtml.length > 4050 ? `${baseHtml.slice(0, Math.max(500, 4040 - footer.length))}...${footer}` : fullHtml;
+  const alreadyHasThisFooter = baseHtml.includes(`[${record.betId}]`) && baseHtml.includes(`สถานะโพย`);
+  const fullHtml = alreadyHasThisFooter ? baseHtml : `${baseHtml}${footer}`;
+  const trimmedHtml =
+    fullHtml.length > 4050 ? `${baseHtml.slice(0, Math.max(500, 4040 - footer.length))}...${footer}` : fullHtml;
+
+  // Determine remaining pending tracking buttons when SAFE + VALUE share the same message
+  let nextMarkup = buildTelegramInlineKeyboard('SETTLED_SLIP');
+  if (pairedRecord && pairedRecord.telegramMessageId === messageId) {
+    const safeRec = record.strategyTier === 'SAFE' ? record : pairedRecord.strategyTier === 'SAFE' ? pairedRecord : undefined;
+    const valueRec = record.strategyTier === 'VALUE' ? record : pairedRecord.strategyTier === 'VALUE' ? pairedRecord : undefined;
+    const pendingSafeId = safeRec?.status === 'PENDING' ? safeRec.betId : undefined;
+    const pendingValueId = valueRec?.status === 'PENDING' ? valueRec.betId : undefined;
+    if (pendingSafeId || pendingValueId) {
+      nextMarkup = buildTelegramInlineKeyboard('OCR_RESULT', {
+        safeBetId: pendingSafeId,
+        valueBetId: pendingValueId,
+      });
+    }
+  }
 
   try {
     const res = await fetch(`https://api.telegram.org/bot${creds.botToken}/editMessageText`, {
@@ -5580,12 +6030,15 @@ async function editTelegramTrackedSlipMessage(
         text: trimmedHtml,
         parse_mode: 'HTML',
         disable_web_page_preview: true,
-        reply_markup: buildTelegramInlineKeyboard('SETTLED_SLIP'),
+        reply_markup: nextMarkup,
       }),
     });
     const json: any = await res.json().catch(() => ({}));
     if (res.ok && json.ok !== false) {
       record.telegramMessageHtml = trimmedHtml;
+      if (pairedRecord && pairedRecord.telegramMessageId === messageId) {
+        pairedRecord.telegramMessageHtml = trimmedHtml;
+      }
       return true;
     }
     return false;
@@ -5599,11 +6052,19 @@ async function sendTelegramInteractiveMessage(
   textHtml: string,
   withKeyboard: boolean = true,
   keyboardMode: 'MAIN' | 'FILTER' | 'OCR_RESULT' | 'SETTLED_SLIP' = 'MAIN',
-  trackBetId?: string
+  trackBetIds?: string | { betId?: string; safeBetId?: string; valueBetId?: string }
 ): Promise<{ ok: boolean; messageId?: number; description?: string }> {
+  const trackOptions =
+    typeof trackBetIds === 'string'
+      ? { betId: trackBetIds }
+      : trackBetIds || {};
+  const attachedIds = [trackOptions.betId, trackOptions.safeBetId, trackOptions.valueBetId].filter(
+    (id): id is string => Boolean(id)
+  );
+
   const creds = getEffectiveTelegramCredentials();
   if (!creds.botToken || !targetChatId) {
-    removeUnsentBetTrackRecord(trackBetId);
+    attachedIds.forEach((id) => removeUnsentBetTrackRecord(id));
     return { ok: false, description: 'Missing TELEGRAM_BOT_TOKEN or chat_id' };
   }
   try {
@@ -5615,27 +6076,34 @@ async function sendTelegramInteractiveMessage(
         text: textHtml,
         parse_mode: 'HTML',
         disable_web_page_preview: true,
-        ...(withKeyboard ? { reply_markup: buildTelegramInlineKeyboard(keyboardMode, { betId: trackBetId }) } : {}),
+        ...(withKeyboard ? { reply_markup: buildTelegramInlineKeyboard(keyboardMode, trackOptions) } : {}),
       }),
     });
     const json: any = await res.json().catch(() => ({}));
     if (res.ok && json.ok !== false) {
-      if (trackBetId) {
-        const rec = betTrackRecords.find((r) => r.betId === trackBetId);
-        if (rec) {
-          rec.telegramChatId = String(targetChatId);
-          rec.telegramMessageId = typeof json.result?.message_id === 'number' ? json.result.message_id : undefined;
-          rec.telegramMessageHtml = textHtml;
+      if (attachedIds.length > 0) {
+        const msgId = typeof json.result?.message_id === 'number' ? json.result.message_id : undefined;
+        let updatedAny = false;
+        for (const id of attachedIds) {
+          const rec = betTrackRecords.find((r) => r.betId === id);
+          if (rec) {
+            rec.telegramChatId = String(targetChatId);
+            rec.telegramMessageId = msgId;
+            rec.telegramMessageHtml = textHtml;
+            updatedAny = true;
+          }
+        }
+        if (updatedAny) {
           savePersistedState();
           await flushKVSave();
         }
       }
       return { ok: true, messageId: json.result?.message_id };
     }
-    removeUnsentBetTrackRecord(trackBetId);
+    attachedIds.forEach((id) => removeUnsentBetTrackRecord(id));
     return { ok: false, description: json.description || `HTTP ${res.status}` };
   } catch (err: any) {
-    removeUnsentBetTrackRecord(trackBetId);
+    attachedIds.forEach((id) => removeUnsentBetTrackRecord(id));
     return { ok: false, description: err?.message || 'Network error' };
   }
 }
@@ -6241,7 +6709,7 @@ app.post('/api/tracker/record', async (req, res) => {
     });
     const upper = String(rawStatus || '').toUpperCase();
     if (upper === 'WIN' || upper === 'LOSS' || upper === 'VOID') {
-      settleBetTrackRecord(created.betId, upper);
+      settleBetTrackRecord(created.betId, upper, { settledBy: 'WEB' });
     }
     savePersistedState();
     await flushKVSave();
@@ -6263,7 +6731,7 @@ app.post('/api/tracker/record', async (req, res) => {
     return;
   }
 
-  const settled = settleBetTrackRecord(String(betId), nextStatus);
+  const settled = settleBetTrackRecord(String(betId), nextStatus, { settledBy: 'WEB' });
   if (!settled.ok) {
     res.status(settled.alreadySettled ? 409 : 404).json({
       success: false,
@@ -6292,6 +6760,26 @@ app.post('/api/tracker/record', async (req, res) => {
     summary: computeWinLossTrackerSummary(),
     message: `บันทึกผลโพย ${betId} เป็น ${nextStatus} เรียบร้อยแล้ว`,
   });
+});
+
+app.post('/api/tracker/settle-now', async (req, res) => {
+  try {
+    const forceNotify = Boolean(req.body?.notifyTelegram);
+    const result = await runAutoSettlePendingBets({
+      sendTelegramReport: forceNotify,
+      onlyNotifyWhenSettled: true,
+    });
+    res.json({
+      success: true,
+      ...result,
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      message: err?.message || 'เกิดข้อผิดพลาดขณะตรวจผลโพยอัตโนมัติ',
+      summary: computeWinLossTrackerSummary(),
+    });
+  }
 });
 
 // 1.00a Get / Update Bet Constructor Filter Settings (Min Odds >= 1.70 + Core 6 Major Leagues Toggle)
@@ -7387,10 +7875,11 @@ function buildTelegramMenuHtml(thaiInfo: ThaiDateInfo): string {
     `• <b>🔄 ซิงค์ตารางจริงสด</b> (/sync) — ดึงผล/ราคาและคู่ใหม่ล่าสุด`,
     `• <b>📋 ตารางวันนี้ + พรุ่งนี้</b> (/list) — ดูคู่จริงทั้งหมดที่มี`,
     `• <b>📊 สถิติเข้า-หลุด (รายสัปดาห์)</b> (/stats) — ดู Win Rate, กำไรสุทธิ และ ROI จริง`,
-    `• 📸 <b>ส่งรูปหน้าจอ 1xBet (รูปเดียว/อัลบั้ม)</b> — สแกนชื่อทีมและราคาต่อรองจับคู่ให้อัตโนมัติ`,
+    `• <b>🔍 ตรวจผลโพยค้างอัตโนมัติ</b> (/settle) — เช็คผลบอลจริงและเคลียร์บิล WIN/LOSS/VOID ทันที`,
+    `• 📸 <b>ส่งรูปหน้าจอ 1xBet (รูปเดียว/อัลบั้ม)</b> — สแกนและจัด 2 โพยอัตโนมัติ (🛡️ เน้นชัวร์ + 🚀 ค่าน้ำสูง)`,
     `━━━━━━━━━━━━━━━━━━━━`,
     `✍️ <b>หรือพิมพ์ส่งคู่ทีมมาให้ระบบวิเคราะห์ได้ทันที:</b>`,
-    `เช่น <code>Napoli vs Sunderland</code> · <code>/stats</code> · <code>/minodds 1.70</code> · <code>/odds 1.82</code>`,
+    `เช่น <code>Napoli vs Sunderland</code> · <code>/settle</code> · <code>/stats</code> · <code>/minodds 1.70</code>`,
   ].join('\n');
 }
 
@@ -8262,6 +8751,10 @@ async function reanalyzeLastOcrMatches(): Promise<{
   matchCount: number;
   tip: CorrectScoreTip;
   variationLabel: string;
+  multiStrategy?: {
+    safeEval: BetConstructorEvaluation;
+    valueEval: BetConstructorEvaluation;
+  } | null;
 }> {
   const activeOffset = lastOcrSnapshot?.dayOffset ?? getEffectiveSyncedDayOffset();
   const targetThaiInfo = computeThaiBettingDate(Date.now(), activeOffset);
@@ -8379,13 +8872,743 @@ async function reanalyzeLastOcrMatches(): Promise<{
   savePersistedState();
   await flushKVSave();
 
+  const multiStrategy = buildMultiStrategyOcrEvaluations(validPool, nextVarIdx);
+
   return {
     ok: true,
     dayOffset: activeOffset,
     matchCount: validPool.length,
     tip: updatedTip,
-    variationLabel: chosen?.label || 'สูตรสลับคู่ใหม่',
+    variationLabel: chosen?.label || `สูตรสลับคู่ใหม่ #${nextVarIdx + 1}`,
+    multiStrategy,
   };
+}
+
+interface FinishedMatchScoreItem {
+  homeTeam: string;
+  awayTeam: string;
+  homeGoals: number;
+  awayGoals: number;
+  leagueName: string;
+  source: 'ESPN' | 'FOOTBALL_API' | 'GEMINI_SEARCH';
+}
+
+function cleanClubComparisonTokens(raw: string): string {
+  const norm = normalizeClubQuery(raw)
+    .replace(/\b(fc|cf|sc|ac|afc|fk|nk|sk|ss|as|rc|rcd|cd|ud|sd|sv|bv|vfb|tsg|fsv)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return norm || normalizeClubQuery(raw);
+}
+
+function clubsRoughlyMatch(queryName: string, candidateName: string): boolean {
+  const qRaw = normalizeClubQuery(queryName);
+  const cRaw = normalizeClubQuery(candidateName);
+  if (!qRaw || !cRaw) return false;
+  if (qRaw === cRaw) return true;
+
+  const q = cleanClubComparisonTokens(queryName);
+  const c = cleanClubComparisonTokens(candidateName);
+  if (!q || !c) return false;
+  if (q === c) return true;
+
+  // Avoid false collision between e.g. Manchester City vs Manchester United or Real Madrid vs Real Sociedad
+  const distinctQualifiers = ['city', 'united', 'utd', 'rovers', 'wanderers', 'athletic', 'albion', 'palace', 'hotspur', 'madrid', 'sociedad', 'betis', 'vallecano', 'milan', 'inter'];
+  for (const qual of distinctQualifiers) {
+    const qHas = q.includes(qual);
+    const cHas = c.includes(qual);
+    if (qHas !== cHas && (q.includes('manchester') || c.includes('manchester') || q.includes('real') || c.includes('real') || q.includes('milan') || c.includes('milan'))) {
+      return false;
+    }
+  }
+
+  if (q.length >= 4 && c.length >= 4 && (c.includes(q) || q.includes(c))) {
+    return true;
+  }
+
+  const qWords = q.split(' ').filter((w) => w.length >= 3);
+  const cWords = c.split(' ').filter((w) => w.length >= 3);
+  if (qWords.length === 0 || cWords.length === 0) return false;
+  const matched = qWords.filter((w) => cWords.some((cw) => cw === w || (w.length >= 5 && cw.includes(w)) || (cw.length >= 5 && w.includes(cw))));
+  return matched.length >= Math.min(qWords.length, cWords.length) && matched.length >= 1;
+}
+
+function resolveClubMatchScoreFromFinishedList(
+  fixtureRef: BetTrackTeamFixtureRef,
+  finishedList: FinishedMatchScoreItem[]
+): { goalsFor: number; goalsAgainst: number; matchScoreLabel: string; source: FinishedMatchScoreItem['source'] } | null {
+  const teamName = fixtureRef.teamName;
+  const oppName = fixtureRef.opponentName;
+
+  // Pass 1: Strict match on both teamName and opponentName (highest precision)
+  if (oppName) {
+    for (const item of finishedList) {
+      if (clubsRoughlyMatch(teamName, item.homeTeam) && clubsRoughlyMatch(oppName, item.awayTeam)) {
+        return {
+          goalsFor: item.homeGoals,
+          goalsAgainst: item.awayGoals,
+          matchScoreLabel: `${item.homeTeam} ${item.homeGoals}-${item.awayGoals} ${item.awayTeam}`,
+          source: item.source,
+        };
+      }
+      if (clubsRoughlyMatch(teamName, item.awayTeam) && clubsRoughlyMatch(oppName, item.homeTeam)) {
+        return {
+          goalsFor: item.awayGoals,
+          goalsAgainst: item.homeGoals,
+          matchScoreLabel: `${item.homeTeam} ${item.homeGoals}-${item.awayGoals} ${item.awayTeam}`,
+          source: item.source,
+        };
+      }
+    }
+  }
+
+  // Pass 2: Fallback single-club match respecting HOME/AWAY side if unambiguous
+  const singleMatches = finishedList.filter(
+    (item) => clubsRoughlyMatch(teamName, item.homeTeam) || clubsRoughlyMatch(teamName, item.awayTeam)
+  );
+  if (singleMatches.length === 1) {
+    const item = singleMatches[0];
+    const isHome = clubsRoughlyMatch(teamName, item.homeTeam);
+    return {
+      goalsFor: isHome ? item.homeGoals : item.awayGoals,
+      goalsAgainst: isHome ? item.awayGoals : item.homeGoals,
+      matchScoreLabel: `${item.homeTeam} ${item.homeGoals}-${item.awayGoals} ${item.awayTeam}`,
+      source: item.source,
+    };
+  }
+  return null;
+}
+
+function shiftCompactDateKey(dateKey: string, deltaDays: number): string {
+  const clean = dateKey.replace(/[^0-9]/g, '').slice(0, 8);
+  if (clean.length !== 8) return dateKey;
+  const y = Number(clean.slice(0, 4));
+  const m = Number(clean.slice(4, 6)) - 1;
+  const d = Number(clean.slice(6, 8));
+  const dt = new Date(Date.UTC(y, m, d + deltaDays));
+  const yyyy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yyyy}${mm}${dd}`;
+}
+
+async function fetchFinishedMatchesFromEspnForDates(dateKeys: string[]): Promise<FinishedMatchScoreItem[]> {
+  const out: FinishedMatchScoreItem[] = [];
+  const seen = new Set<string>();
+  const limitedDates = Array.from(new Set(dateKeys.filter((d) => /^\d{8}$/.test(d)))).slice(0, 4);
+
+  for (const dKey of limitedDates) {
+    const results = await Promise.allSettled(
+      ESPN_SOCCER_LEAGUES.map(async (lg) => {
+        const url = `https://site.api.espn.com/apis/site/v2/sports/soccer/${lg.slug}/scoreboard?dates=${dKey}`;
+        const resp = await fetch(url, {
+          headers: { 'User-Agent': 'KickAI/2.0' },
+          signal: AbortSignal.timeout(4500),
+        });
+        if (!resp.ok) return [];
+        const data: any = await resp.json();
+        const events: any[] = Array.isArray(data?.events) ? data.events : [];
+        return events.map((ev) => ({ lg, ev }));
+      })
+    );
+
+    for (const r of results) {
+      if (r.status !== 'fulfilled') continue;
+      for (const { lg, ev } of r.value) {
+        const comp = ev?.competitions?.[0];
+        const statusType = comp?.status?.type || ev?.status?.type;
+        const isCompleted = Boolean(statusType?.completed) || String(statusType?.state || '').toLowerCase() === 'post';
+        if (!isCompleted) continue;
+        const statusName = String(statusType?.name || '').toUpperCase();
+        if (statusName.includes('POSTP') || statusName.includes('CANC') || statusName.includes('SUSP')) continue;
+
+        const competitors: any[] = Array.isArray(comp?.competitors) ? comp.competitors : [];
+        const homeComp = competitors.find((c) => c.homeAway === 'home') || competitors[0];
+        const awayComp = competitors.find((c) => c.homeAway === 'away') || competitors[1];
+        const homeTeam = String(homeComp?.team?.displayName || homeComp?.team?.name || '').trim();
+        const awayTeam = String(awayComp?.team?.displayName || awayComp?.team?.name || '').trim();
+        const homeGoals = Number(homeComp?.score);
+        const awayGoals = Number(awayComp?.score);
+        if (!homeTeam || !awayTeam || !Number.isFinite(homeGoals) || !Number.isFinite(awayGoals)) continue;
+
+        const key = `${normalizeClubQuery(homeTeam)}__${normalizeClubQuery(awayTeam)}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({
+          homeTeam,
+          awayTeam,
+          homeGoals,
+          awayGoals,
+          leagueName: lg.name,
+          source: 'ESPN',
+        });
+      }
+    }
+  }
+  return out;
+}
+
+async function fetchFinishedMatchesFromFootballApi(dateKeys: string[]): Promise<FinishedMatchScoreItem[]> {
+  const apiKey = String(process.env.FOOTBALL_API_KEY || '').trim();
+  if (!apiKey) return [];
+  const out: FinishedMatchScoreItem[] = [];
+  const seen = new Set<string>();
+  const limitedDates = Array.from(new Set(dateKeys.filter((d) => /^\d{8}$/.test(d)))).slice(0, 3);
+
+  for (const dKey of limitedDates) {
+    const isoDate = `${dKey.slice(0, 4)}-${dKey.slice(4, 6)}-${dKey.slice(6, 8)}`;
+    try {
+      const resp = await fetch(`https://v3.football.api-sports.io/fixtures?date=${isoDate}&status=FT-AET-PEN`, {
+        headers: { 'x-apisports-key': apiKey },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!resp.ok) continue;
+      const data: any = await resp.json().catch(() => null);
+      const list: any[] = Array.isArray(data?.response) ? data.response : [];
+      for (const item of list) {
+        const homeTeam = String(item?.teams?.home?.name || '').trim();
+        const awayTeam = String(item?.teams?.away?.name || '').trim();
+        const homeGoals = Number(item?.goals?.home);
+        const awayGoals = Number(item?.goals?.away);
+        if (!homeTeam || !awayTeam || !Number.isFinite(homeGoals) || !Number.isFinite(awayGoals)) continue;
+        const key = `${normalizeClubQuery(homeTeam)}__${normalizeClubQuery(awayTeam)}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({
+          homeTeam,
+          awayTeam,
+          homeGoals,
+          awayGoals,
+          leagueName: String(item?.league?.name || 'Football'),
+          source: 'FOOTBALL_API',
+        });
+      }
+    } catch {
+      // ignore API-Football timeout
+    }
+  }
+  return out;
+}
+
+async function fetchFinishedScoresViaGeminiGrounding(
+  unresolvedFixtures: Array<{ teamName: string; opponentName: string; dateKey: string }>
+): Promise<FinishedMatchScoreItem[]> {
+  if (unresolvedFixtures.length === 0) return [];
+  const ai = getAiClient();
+  if (!ai) return [];
+
+  const uniqueLines = Array.from(
+    new Map(
+      unresolvedFixtures.map((f) => [
+        `${normalizeClubQuery(f.teamName)}__${normalizeClubQuery(f.opponentName)}`,
+        `- ${f.teamName}${f.opponentName ? ` vs ${f.opponentName}` : ''} (around date ${f.dateKey})`,
+      ])
+    ).values()
+  ).slice(0, 12);
+
+  const prompt = [
+    `Find the verified official 90-minute Full-Time football scores for the following matches ONLY if they have completely finished.`,
+    `Do NOT guess scores for matches that have not started, are in progress, or are postponed.`,
+    `Matches to check:`,
+    ...uniqueLines,
+    ``,
+    `Respond ONLY with a valid JSON array (no markdown fences) where each finished match has:`,
+    `[{"homeTeam":"...","awayTeam":"...","homeGoals":0,"awayGoals":0,"finished":true}]`,
+    `If none have finished or cannot be verified, return [].`,
+  ].join('\n');
+
+  try {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-4-hydrogen',
+      input: prompt,
+      tools: [{ type: 'google_search' }],
+      store: false,
+    });
+    const rawText = String(interaction?.output_text || '').trim();
+    const matchJson = rawText.match(/\[[\s\S]*\]/);
+    if (!matchJson) return [];
+    const parsed = JSON.parse(matchJson[0]);
+    if (!Array.isArray(parsed)) return [];
+    const out: FinishedMatchScoreItem[] = [];
+    for (const row of parsed) {
+      if (!row || row.finished === false) continue;
+      const homeTeam = String(row.homeTeam || '').trim();
+      const awayTeam = String(row.awayTeam || '').trim();
+      const homeGoals = Number(row.homeGoals);
+      const awayGoals = Number(row.awayGoals);
+      if (!homeTeam || !awayTeam || !Number.isFinite(homeGoals) || !Number.isFinite(awayGoals)) continue;
+      out.push({
+        homeTeam,
+        awayTeam,
+        homeGoals: Math.max(0, Math.round(homeGoals)),
+        awayGoals: Math.max(0, Math.round(awayGoals)),
+        leagueName: 'Verified Search',
+        source: 'GEMINI_SEARCH',
+      });
+    }
+    return out;
+  } catch (err) {
+    console.warn('[AutoSettle Gemini Search Grounding warning]', err);
+    return [];
+  }
+}
+
+function evaluateBetSlipOutcomeFromGoals(
+  record: BetTrackRecord,
+  team1Goals: number,
+  team2Goals: number
+): Exclude<BetTrackStatus, 'PENDING'> | null {
+  const mId = String(record.marketId || '').toLowerCase();
+  const label = String(record.marketLabelThai || '').toLowerCase();
+  const diff = team1Goals - team2Goals;
+  const total = team1Goals + team2Goals;
+
+  if (mId === 'bc-w1' || label.includes('ทีม 1 ชนะ (1)') || label === 'ทีม 1 ชนะ') {
+    return diff > 0 ? 'WIN' : 'LOSS';
+  }
+  if (mId === 'bc-x' || label.includes('เสมอ (x)')) {
+    return diff === 0 ? 'WIN' : 'LOSS';
+  }
+  if (mId === 'bc-w2' || label.includes('ทีม 2 ชนะ (2)')) {
+    return diff < 0 ? 'WIN' : 'LOSS';
+  }
+  if (mId === 'bc-1x' || label.includes('1x (')) {
+    return diff >= 0 ? 'WIN' : 'LOSS';
+  }
+  if (mId === 'bc-x2' || label.includes('x2 (')) {
+    return diff <= 0 ? 'WIN' : 'LOSS';
+  }
+  if (mId === 'bc-hdp-t1-05' || label.includes('ทีม 1 (-0.5)')) {
+    return diff >= 1 ? 'WIN' : 'LOSS';
+  }
+  if (mId === 'bc-hdp-t1-10' || label.includes('ทีม 1 (-1.0)')) {
+    return diff >= 2 ? 'WIN' : diff === 1 ? 'VOID' : 'LOSS';
+  }
+  if (mId === 'bc-hdp-t1-15' || label.includes('ทีม 1 (-1.5)')) {
+    return diff >= 2 ? 'WIN' : 'LOSS';
+  }
+  if (mId === 'bc-hdp-t1-25' || label.includes('ทีม 1 (-2.5)')) {
+    return diff >= 3 ? 'WIN' : 'LOSS';
+  }
+  if (mId === 'bc-hdp-t2-p15' || label.includes('ทีม 2 (+1.5)')) {
+    return team2Goals + 1.5 > team1Goals ? 'WIN' : 'LOSS';
+  }
+  if (mId === 'bc-tot-o25' || label.includes('over 2.5')) {
+    return total >= 3 ? 'WIN' : 'LOSS';
+  }
+  if (mId === 'bc-tot-o35' || label.includes('over 3.5')) {
+    return total >= 4 ? 'WIN' : 'LOSS';
+  }
+
+  // Generic Asian Handicap fallback parser
+  const hdpMatch = label.match(/ทีม\s*(1|2)\s*\(([+-]?\d+(?:\.\d+)?)\)/i);
+  if (hdpMatch) {
+    const sideNum = hdpMatch[1];
+    const line = Number(hdpMatch[2]);
+    if (Number.isFinite(line)) {
+      const margin = sideNum === '1' ? team1Goals + line - team2Goals : team2Goals + line - team1Goals;
+      if (margin > 0.25) return 'WIN';
+      if (Math.abs(margin) < 0.001) return 'VOID';
+      if (margin < -0.25) return 'LOSS';
+      // quarter-ball half win/loss approximation -> treat 0.25 as WIN/VOID conservative
+      return margin > 0 ? 'WIN' : 'LOSS';
+    }
+  }
+
+  return null;
+}
+
+function getPendingFixtureRefsForRecord(record: BetTrackRecord): {
+  t1Refs: BetTrackTeamFixtureRef[];
+  t2Refs: BetTrackTeamFixtureRef[];
+} {
+  const t1Refs: BetTrackTeamFixtureRef[] =
+    record.team1Fixtures && record.team1Fixtures.length > 0
+      ? record.team1Fixtures
+      : record.team1Names.map((name) => ({ teamName: name, opponentName: '', side: 'HOME' as const }));
+  const t2Refs: BetTrackTeamFixtureRef[] =
+    record.team2Fixtures && record.team2Fixtures.length > 0
+      ? record.team2Fixtures
+      : record.team2Names.map((name) => ({ teamName: name, opponentName: '', side: 'AWAY' as const }));
+  return { t1Refs, t2Refs };
+}
+
+function formatMorningAutoSettleReportHtml(result: {
+  checkedPendingCount: number;
+  settledRecords: BetTrackRecord[];
+  stillPendingCount: number;
+  summary: WinLossTrackerSummary;
+  triggerLabel?: string;
+}): string {
+  const nowThai = formatThaiDateAndClock(new Date().toISOString());
+  const w = result.summary.weekly;
+  const formatUnits = (u: number) => `${u > 0 ? '+' : ''}${u.toFixed(2)} หน่วย`;
+  const formatRoi = (roi: number) => `${roi > 0 ? '+' : ''}${roi.toFixed(1)}%`;
+
+  const lines: string[] = [
+    `🌅 <b>[KickAI · สรุปผลตรวจโพยอัตโนมัติ ${escapeTelegramHtml(result.triggerLabel || '')}]</b>`,
+    `🕒 <b>เวลาตรวจ:</b> ${escapeTelegramHtml(nowThai)}`,
+    `━━━━━━━━━━━━━━━━━━━━`,
+  ];
+
+  if (result.checkedPendingCount === 0) {
+    lines.push(`ℹ️ ไม่พบโพยสถานะรอผล (PENDING) ค้างอยู่ในระบบขณะนี้ครับ`);
+  } else if (result.settledRecords.length === 0) {
+    lines.push(
+      `⏳ ตรวจเช็ค <b>${result.checkedPendingCount}</b> โพยค้างแล้ว — แมตช์ยังไม่จบ 90 นาที หรือยังรอผลสกอร์อย่างเป็นทางการครับ (คงสถานะรอผล ${result.stillPendingCount} โพย)`
+    );
+  } else {
+    lines.push(
+      `✅ <b>เคลียร์บิลสำเร็จ ${result.settledRecords.length} โพย</b>${
+        result.stillPendingCount > 0 ? ` (คงเหลือรอผล ${result.stillPendingCount} โพย)` : ''
+      }`
+    );
+    result.settledRecords.forEach((rec, idx) => {
+      const icon = rec.status === 'WIN' ? '✅' : rec.status === 'LOSS' ? '❌' : '➖';
+      const tierBadge =
+        rec.strategyTier === 'SAFE' ? '🛡️ เน้นชัวร์' : rec.strategyTier === 'VALUE' ? '🚀 ค่าน้ำสูง' : '🧩 โพยหลัก';
+      const unitStr = formatUnits(rec.profitUnits);
+      lines.push(
+        `${idx + 1}. ${icon} <code>${escapeTelegramHtml(rec.betId)}</code> (${tierBadge}) → <b>${rec.status}</b> (<b>${escapeTelegramHtml(
+          unitStr
+        )}</b> @${rec.odds.toFixed(2)})`
+      );
+      lines.push(`   📌 ${escapeTelegramHtml(rec.marketLabelThai)}`);
+      if (rec.settledScoreSummary) {
+        lines.push(`   ⚽ <i>${escapeTelegramHtml(rec.settledScoreSummary)}</i>`);
+      }
+    });
+  }
+
+  lines.push(`━━━━━━━━━━━━━━━━━━━━`);
+  lines.push(
+    `📊 <b>สถิติ 7 วันล่าสุด:</b> เข้า <b>${w.wins}</b> · หลุด <b>${w.losses}</b> · ยก <b>${w.voids}</b> | Win Rate <b>${w.winRatePercent.toFixed(
+      1
+    )}%</b>`
+  );
+  lines.push(
+    `💰 <b>กำไร/ขาดทุนสุทธิ:</b> <b>${escapeTelegramHtml(formatUnits(w.netUnits))}</b> (ROI <b>${escapeTelegramHtml(
+      formatRoi(w.roiPercent)
+    )}</b>)`
+  );
+
+  return lines.join('\n');
+}
+
+async function runAutoSettlePendingBets(options?: {
+  sendTelegramReport?: boolean;
+  onlyNotifyWhenSettled?: boolean;
+  targetChatId?: string | number;
+  triggerLabel?: string;
+}): Promise<{
+  checkedPendingCount: number;
+  settledCount: number;
+  stillPendingCount: number;
+  settledBetIds: string[];
+  telegramSent: boolean;
+  reportHtml: string;
+  summary: WinLossTrackerSummary;
+  message: string;
+}> {
+  if (HAS_KV_STORE) {
+    await refreshLatestStateFromKVForAlbum();
+  }
+
+  const todayThaiKey = computeThaiBettingDate(Date.now(), 0).dateKey;
+  const nowMs = Date.now();
+  const pendingRecords = betTrackRecords.filter((r) => r.status === 'PENDING');
+
+  if (pendingRecords.length === 0) {
+    const summary = computeWinLossTrackerSummary();
+    const reportHtml = formatMorningAutoSettleReportHtml({
+      checkedPendingCount: 0,
+      settledRecords: [],
+      stillPendingCount: 0,
+      summary,
+      triggerLabel: options?.triggerLabel,
+    });
+    let telegramSent = false;
+    if (options?.sendTelegramReport && !options?.onlyNotifyWhenSettled) {
+      const targetChat = options.targetChatId || getEffectiveTelegramCredentials().chatId;
+      if (targetChat) {
+        const sent = await sendTelegramInteractiveMessage(targetChat, reportHtml, true, 'SETTLED_SLIP');
+        telegramSent = sent.ok;
+      }
+    }
+    return {
+      checkedPendingCount: 0,
+      settledCount: 0,
+      stillPendingCount: 0,
+      settledBetIds: [],
+      telegramSent,
+      reportHtml,
+      summary,
+      message: 'ไม่มีโพยรอผลค้างอยู่ในระบบ',
+    };
+  }
+
+  // Gather candidate scoreboard dates (dateKey + -1/+1 day around each pending slip)
+  const dateKeySet = new Set<string>();
+  dateKeySet.add(todayThaiKey);
+  dateKeySet.add(shiftCompactDateKey(todayThaiKey, -1));
+  for (const rec of pendingRecords) {
+    if (rec.dateKey) {
+      const clean = rec.dateKey.replace(/[^0-9]/g, '').slice(0, 8);
+      if (clean.length === 8) {
+        dateKeySet.add(clean);
+        dateKeySet.add(shiftCompactDateKey(clean, -1));
+      }
+    }
+  }
+  const candidateDateKeys = Array.from(dateKeySet).filter((d) => d <= shiftCompactDateKey(todayThaiKey, 1));
+
+  // Fetch finished scores from ESPN + optional API-Football
+  const [espnScores, apiFootballScores] = await Promise.all([
+    fetchFinishedMatchesFromEspnForDates(candidateDateKeys).catch(() => []),
+    fetchFinishedMatchesFromFootballApi(candidateDateKeys).catch(() => []),
+  ]);
+  const finishedScoreBank: FinishedMatchScoreItem[] = [...apiFootballScores, ...espnScores];
+
+  // Identify eligible fixtures missing from ESPN/API-Football for Gemini Search Grounding
+  const missingForSearch: Array<{ teamName: string; opponentName: string; dateKey: string }> = [];
+  for (const rec of pendingRecords) {
+    const { t1Refs, t2Refs } = getPendingFixtureRefsForRecord(rec);
+    const allRefs = [...t1Refs, ...t2Refs];
+    if (allRefs.length === 0) continue;
+
+    // Skip if slip has a future kickoff that hasn't finished yet
+    const hasFutureUnfinishedKickoff = allRefs.some((f) => {
+      if (!f.kickOffTime) return false;
+      const ms = new Date(f.kickOffTime).getTime();
+      return Number.isFinite(ms) && ms > nowMs - 95 * 60 * 1000;
+    });
+    if (hasFutureUnfinishedKickoff) continue;
+
+    for (const f of allRefs) {
+      if (!resolveClubMatchScoreFromFinishedList(f, finishedScoreBank)) {
+        missingForSearch.push({
+          teamName: f.teamName,
+          opponentName: f.opponentName,
+          dateKey: rec.dateKey,
+        });
+      }
+    }
+  }
+
+  if (missingForSearch.length > 0) {
+    const searchScores = await fetchFinishedScoresViaGeminiGrounding(missingForSearch);
+    finishedScoreBank.push(...searchScores);
+  }
+
+  const settledRecords: BetTrackRecord[] = [];
+  for (const rec of pendingRecords) {
+    const { t1Refs, t2Refs } = getPendingFixtureRefsForRecord(rec);
+    if (t1Refs.length === 0 || t2Refs.length === 0) continue;
+
+    const allRefs = [...t1Refs, ...t2Refs];
+    const hasFutureUnfinishedKickoff = allRefs.some((f) => {
+      if (!f.kickOffTime) return false;
+      const ms = new Date(f.kickOffTime).getTime();
+      return Number.isFinite(ms) && ms > nowMs - 95 * 60 * 1000;
+    });
+    if (hasFutureUnfinishedKickoff) continue;
+
+    const t1Resolved = t1Refs.map((f) => ({ ref: f, score: resolveClubMatchScoreFromFinishedList(f, finishedScoreBank) }));
+    const t2Resolved = t2Refs.map((f) => ({ ref: f, score: resolveClubMatchScoreFromFinishedList(f, finishedScoreBank) }));
+
+    const allResolved =
+      t1Resolved.every((x) => Boolean(x.score)) && t2Resolved.every((x) => Boolean(x.score));
+    if (!allResolved) continue;
+
+    const team1Goals = t1Resolved.reduce((sum, x) => sum + (x.score?.goalsFor || 0), 0);
+    const team2Goals = t2Resolved.reduce((sum, x) => sum + (x.score?.goalsFor || 0), 0);
+    const gradedStatus = evaluateBetSlipOutcomeFromGoals(rec, team1Goals, team2Goals);
+    if (!gradedStatus) continue;
+
+    const matchDetails = [...t1Resolved, ...t2Resolved]
+      .map((x) => x.score?.matchScoreLabel)
+      .filter((lbl): lbl is string => Boolean(lbl));
+    const scoreSummary = `ทีม 1 (${team1Goals}) - (${team2Goals}) ทีม 2 [${Array.from(new Set(matchDetails)).join(' · ')}]`;
+
+    const res = settleBetTrackRecord(rec.betId, gradedStatus, {
+      settledBy: 'AUTO_CRON',
+      settledScoreSummary: scoreSummary,
+    });
+    if (res.ok && res.record) {
+      settledRecords.push(res.record);
+      if (res.record.telegramChatId && res.record.telegramMessageId) {
+        await editTelegramTrackedSlipMessage(
+          res.record.telegramChatId,
+          res.record.telegramMessageId,
+          res.record
+        );
+      }
+    }
+  }
+
+  if (settledRecords.length > 0) {
+    savePersistedState();
+    await flushKVSave();
+  }
+
+  const stillPendingCount = betTrackRecords.filter((r) => r.status === 'PENDING').length;
+  const summary = computeWinLossTrackerSummary();
+  const reportHtml = formatMorningAutoSettleReportHtml({
+    checkedPendingCount: pendingRecords.length,
+    settledRecords,
+    stillPendingCount,
+    summary,
+    triggerLabel: options?.triggerLabel,
+  });
+
+  let telegramSent = false;
+  const shouldSend =
+    Boolean(options?.sendTelegramReport) &&
+    (!options?.onlyNotifyWhenSettled || settledRecords.length > 0);
+  if (shouldSend) {
+    const targetChat = options?.targetChatId || getEffectiveTelegramCredentials().chatId;
+    if (targetChat) {
+      const sent = await sendTelegramInteractiveMessage(targetChat, reportHtml, true, 'SETTLED_SLIP');
+      telegramSent = sent.ok;
+    }
+  }
+
+  return {
+    checkedPendingCount: pendingRecords.length,
+    settledCount: settledRecords.length,
+    stillPendingCount,
+    settledBetIds: settledRecords.map((r) => r.betId),
+    telegramSent,
+    reportHtml,
+    summary,
+    message:
+      settledRecords.length > 0
+        ? `ตรวจผลและเคลียร์บิลสำเร็จ ${settledRecords.length} โพย (คงค้าง ${stillPendingCount} โพย)`
+        : `ตรวจสอบ ${pendingRecords.length} โพยค้างแล้ว — ยังไม่มีคู่ที่จบ 90 นาทีครบ`,
+  };
+}
+
+function formatEvaluationBlockLines(
+  badgeTitle: string,
+  ev: BetConstructorEvaluation,
+  betId?: string
+): string[] {
+  const lines: string[] = [];
+  lines.push(badgeTitle);
+  if (betId) {
+    lines.push(`🆔 <b>รหัสโพย:</b> <code>${escapeTelegramHtml(betId)}</code>`);
+  }
+  lines.push(`🏟️ <b>รูปแบบ:</b> ${escapeTelegramHtml(ev.presetLabelThai)}`);
+  lines.push(`🔵 <b>ฝั่ง 1 (ทีม 1):</b>`);
+  ev.team1.forEach((t, idx) => {
+    lines.push(
+      `  ${idx + 1}. <b>${escapeTelegramHtml(t.teamName)}</b> (vs ${escapeTelegramHtml(t.opponentName)} · xG ${t.expectedGoals.toFixed(2)})`
+    );
+  });
+  lines.push(`🔴 <b>ฝั่ง 2 (ทีม 2):</b>`);
+  ev.team2.forEach((t, idx) => {
+    lines.push(
+      `  ${idx + 1}. <b>${escapeTelegramHtml(t.teamName)}</b> (vs ${escapeTelegramHtml(t.opponentName)} · xG ${t.expectedGoals.toFixed(2)})`
+    );
+  });
+  lines.push(
+    `📊 <b>ผลรวม xG:</b> ทีม 1 (${ev.team1TotalXg.toFixed(2)}) vs ทีม 2 (${ev.team2TotalXg.toFixed(
+      2
+    )}) · คาดสกอร์ <code>${escapeTelegramHtml(ev.expectedVirtualScore)}</code>`
+  );
+  lines.push(`🎯 <b>เลือกแทงตลาด:</b> <u>${escapeTelegramHtml(ev.primaryMarket.labelThai)}</u>`);
+  lines.push(
+    `💰 <b>ราคาประเมิน:</b> <b>@${ev.primaryMarket.odds.toFixed(2)}</b> | โอกาสเข้า <b>${ev.primaryMarket.probability}%</b> (คุ้มทุน ${ev.primaryMarket.breakEvenRate}%)`
+  );
+  if (ev.selectionReasonThai) {
+    lines.push(`💡 <b>เหตุผลคัดคู่:</b> ${escapeTelegramHtml(ev.selectionReasonThai)}`);
+  }
+  return lines;
+}
+
+function formatOcrMultiStrategyTelegramHtml(result: {
+  dayOffset: SupportedDayOffset;
+  thaiInfo: ThaiDateInfo;
+  extracted: ExtractedOneXBetOcrMatch[];
+  matches: MatchFixture[];
+  safeEval: BetConstructorEvaluation;
+  valueEval: BetConstructorEvaluation;
+  safeBetId: string;
+  valueBetId: string;
+  headingOverride?: string;
+  appendInfo?: {
+    isAppended: boolean;
+    previousCount: number;
+    addedCount: number;
+    totalCount: number;
+  };
+}): string {
+  const appendInfo = result.appendInfo;
+  const headerLines: string[] = [
+    result.headingOverride
+      ? result.headingOverride
+      : appendInfo?.isAppended
+      ? `📸 <b>สะสมคู่จากการสแกนเพิ่มสำเร็จ! (+${appendInfo.addedCount} คู่ · รวม ${appendInfo.totalCount} คู่)</b>`
+      : `📸 <b>สแกนรูปภาพตาราง 1xBet สำเร็จ (${result.extracted.length} คู่) — โหมด 2 กลยุทธ์!</b>`,
+    appendInfo?.isAppended
+      ? `<i>รวมคู่จากภาพก่อนหน้าเพื่อจับคู่ ทีม 1 VS ทีม 2 ข้ามรูป (ล้างอัตโนมัติใน 5 นาที)</i>`
+      : `<i>จัดชุดจากภาพสแกนออกเป็น 2 โพยแยกติดตามผลได้ทันทีด้านล่าง</i>`,
+  ];
+
+  result.extracted.slice(0, 10).forEach((m, idx) => {
+    const oddsTags: string[] = [];
+    if (m.odds1 && m.oddsX && m.odds2) {
+      oddsTags.push(`1X2: ${m.odds1}/${m.oddsX}/${m.odds2}`);
+    }
+    if (m.handicapLine) {
+      oddsTags.push(`HDP ${m.handicapLine}${m.handicapOdds ? ` @${m.handicapOdds}` : ''}`);
+    }
+    const matchedFixture = result.matches[idx];
+    const kickLabel =
+      m.kickOffDisplay ||
+      (matchedFixture?.kickOffTime ? formatThaiDateAndClock(matchedFixture.kickOffTime) : '');
+    headerLines.push(
+      `  ${idx + 1}. <b>${escapeTelegramHtml(m.homeTeam)}</b> vs <b>${escapeTelegramHtml(m.awayTeam)}</b>${
+        kickLabel ? ` · 🕒 ${escapeTelegramHtml(kickLabel)}` : ''
+      }${oddsTags.length > 0 ? ` (${escapeTelegramHtml(oddsTags.join(' · '))})` : ''}`
+    );
+  });
+
+  const allSelectedKickoffs = [
+    ...result.safeEval.team1.map((t) => t.kickOffTime),
+    ...result.safeEval.team2.map((t) => t.kickOffTime),
+    ...result.valueEval.team1.map((t) => t.kickOffTime),
+    ...result.valueEval.team2.map((t) => t.kickOffTime),
+  ]
+    .filter(Boolean)
+    .sort((a, b) => new Date(a).getTime() - new Date(b).getTime());
+  const cutoffClock = allSelectedKickoffs[0]
+    ? formatThaiDateAndClock(allSelectedKickoffs[0])
+    : formatThaiDateAndClock(result.matches[0]?.kickOffTime);
+
+  const safeLines = formatEvaluationBlockLines(
+    `🛡️ <b>โพยที่ 1: เน้นชัวร์ (Safe Pick | เป้า @1.65–@1.90)</b>`,
+    result.safeEval,
+    result.safeBetId
+  );
+  const valueLines = formatEvaluationBlockLines(
+    `🚀 <b>โพยที่ 2: เน้นค่าน้ำสูง (Value Pick | เป้า @2.10–@2.60)</b>`,
+    result.valueEval,
+    result.valueBetId
+  );
+
+  return [
+    ...headerLines,
+    ``,
+    `━━━━━━━━━━━━━━━━━━━━`,
+    ...safeLines,
+    ``,
+    `━━━━━━━━━━━━━━━━━━━━`,
+    ...valueLines,
+    `━━━━━━━━━━━━━━━━━━━━`,
+    `⏰ <b>ปิดรับคู่แรก:</b> ${escapeTelegramHtml(cutoffClock)} (เวลาไทย)`,
+    `👇 <b>กดปุ่มบันทึกผลแยกแต่ละโพย (เข้า / หลุด / ยก) หรือรอ 06:15 น. ระบบจะตรวจผลให้อัตโนมัติครับ</b>`,
+  ].join('\n');
 }
 
 function formatOcrResultTelegramHtml(result: {
@@ -8499,6 +9722,42 @@ async function processTelegramOcrPhotoBatch(
       }
 
       const applied = await applyOcrExtractedMatchesToCentralDb(extracted, caption, mediaGroupId);
+      const multi = applied.matches.length >= 2 ? buildMultiStrategyOcrEvaluations(applied.matches, 0) : null;
+
+      if (multi) {
+        const safeRecord = createBetTrackRecordFromEvaluation(multi.safeEval, {
+          dateKey: applied.thaiInfo.dateKey,
+          sourceType: 'OCR_SCREENSHOT',
+          strategyTier: 'SAFE',
+        });
+        const valueRecord = createBetTrackRecordFromEvaluation(multi.valueEval, {
+          dateKey: applied.thaiInfo.dateKey,
+          sourceType: 'OCR_SCREENSHOT',
+          strategyTier: 'VALUE',
+          pairedBetId: safeRecord.betId,
+        });
+        safeRecord.pairedBetId = valueRecord.betId;
+        savePersistedState();
+        await flushKVSave();
+
+        const htmlReply = formatOcrMultiStrategyTelegramHtml({
+          dayOffset: applied.dayOffset,
+          thaiInfo: applied.thaiInfo,
+          extracted: applied.extracted,
+          matches: applied.matches,
+          safeEval: multi.safeEval,
+          valueEval: multi.valueEval,
+          safeBetId: safeRecord.betId,
+          valueBetId: valueRecord.betId,
+          appendInfo: applied.appendInfo,
+        });
+        await sendTelegramInteractiveMessage(chatId, htmlReply, true, 'OCR_RESULT', {
+          safeBetId: safeRecord.betId,
+          valueBetId: valueRecord.betId,
+        });
+        return { handled: true, action: 'photo_ocr_success_multi' };
+      }
+
       const shouldAttachTrack = Boolean(applied.tip.betConstructor?.isValid || applied.matches.length >= 2);
       const tracked = shouldAttachTrack
         ? createBetTrackRecordFromTip(applied.tip, {
@@ -8532,6 +9791,7 @@ async function executeTelegramAction(
     | 'menu'
     | 'filter'
     | 'stats'
+    | 'settle'
     | 'syncweb'
     | 'reanalyze_ocr'
     | 'clear_ocr',
@@ -8539,7 +9799,7 @@ async function executeTelegramAction(
 ): Promise<{ ok: boolean; replyHtml: string }> {
   let replyHtml = '';
   let keyboardMode: 'MAIN' | 'FILTER' | 'OCR_RESULT' | 'SETTLED_SLIP' = 'MAIN';
-  let trackBetId: string | undefined;
+  let trackBetIds: string | { betId?: string; safeBetId?: string; valueBetId?: string } | undefined;
 
   if (actionKey === 'menu') {
     replyHtml = buildTelegramMenuHtml(currentThaiDateInfo);
@@ -8553,6 +9813,18 @@ async function executeTelegramAction(
     const summary = computeWinLossTrackerSummary();
     replyHtml = formatTelegramWinLossStatsHtml(summary);
     keyboardMode = 'MAIN';
+  } else if (actionKey === 'settle') {
+    await sendTelegramInteractiveMessage(
+      targetChatId,
+      '🔍 กำลังเช็คผลบอลจริงล่าสุดและตรวจเคลียร์โพยที่รอผล (PENDING)...',
+      false
+    );
+    const settleRes = await runAutoSettlePendingBets({
+      sendTelegramReport: false,
+      triggerLabel: '(คำสั่ง /settle)',
+    });
+    replyHtml = settleRes.reportHtml;
+    keyboardMode = 'SETTLED_SLIP';
   } else if (actionKey === 'clear_ocr') {
     const cleared = await clearOcrExtractedData();
     replyHtml = [
@@ -8596,16 +9868,56 @@ async function executeTelegramAction(
     );
     const reanalyzed = await reanalyzeLastOcrMatches();
     const targetInfo = computeThaiBettingDate(Date.now(), reanalyzed.dayOffset);
-    const tracked = createBetTrackRecordFromTip(reanalyzed.tip, {
-      dateKey: targetInfo.dateKey,
-      sourceType: reanalyzed.tip.betConstructor?.isOcrSource ? 'OCR_SCREENSHOT' : 'SCHEDULE',
-    });
-    trackBetId = tracked.betId;
-    replyHtml = `🎲 <b>วิเคราะห์สูตรใหม่เรียบร้อย (${escapeTelegramHtml(reanalyzed.variationLabel)})</b>\n\n${formatTelegramGoldenMatchMessage(
-      reanalyzed.tip,
-      { dayOffset: reanalyzed.dayOffset, isOcrSource: reanalyzed.tip.betConstructor?.isOcrSource, betId: tracked.betId }
-    )}`;
-    keyboardMode = 'OCR_RESULT';
+    if (reanalyzed.multiStrategy) {
+      const safeRecord = createBetTrackRecordFromEvaluation(reanalyzed.multiStrategy.safeEval, {
+        dateKey: targetInfo.dateKey,
+        sourceType: reanalyzed.tip.betConstructor?.isOcrSource ? 'OCR_SCREENSHOT' : 'SCHEDULE',
+        strategyTier: 'SAFE',
+      });
+      const valueRecord = createBetTrackRecordFromEvaluation(reanalyzed.multiStrategy.valueEval, {
+        dateKey: targetInfo.dateKey,
+        sourceType: reanalyzed.tip.betConstructor?.isOcrSource ? 'OCR_SCREENSHOT' : 'SCHEDULE',
+        strategyTier: 'VALUE',
+        pairedBetId: safeRecord.betId,
+      });
+      safeRecord.pairedBetId = valueRecord.betId;
+      savePersistedState();
+      await flushKVSave();
+      trackBetIds = { safeBetId: safeRecord.betId, valueBetId: valueRecord.betId };
+      const extractedMock: ExtractedOneXBetOcrMatch[] = (lastOcrSnapshot?.matches || []).map((m) => ({
+        homeTeam: m.homeTeam,
+        awayTeam: m.awayTeam,
+        kickOffDisplay: formatThaiDateAndClock(m.kickOffTime),
+        odds1: m.homeWinOdds1xBet,
+        oddsX: m.drawOdds1xBet,
+        odds2: m.awayWinOdds1xBet,
+        handicapLine: m.hdpLine1xBet,
+        handicapOdds: m.hdpOdds1xBet,
+      }));
+      replyHtml = formatOcrMultiStrategyTelegramHtml({
+        dayOffset: reanalyzed.dayOffset,
+        thaiInfo: targetInfo,
+        extracted: extractedMock,
+        matches: lastOcrSnapshot?.matches || [],
+        safeEval: reanalyzed.multiStrategy.safeEval,
+        valueEval: reanalyzed.multiStrategy.valueEval,
+        safeBetId: safeRecord.betId,
+        valueBetId: valueRecord.betId,
+        headingOverride: `🎲 <b>วิเคราะห์สูตรใหม่ 2 ทางเลือกเรียบร้อย (${escapeTelegramHtml(reanalyzed.variationLabel)})</b>`,
+      });
+      keyboardMode = 'OCR_RESULT';
+    } else {
+      const tracked = createBetTrackRecordFromTip(reanalyzed.tip, {
+        dateKey: targetInfo.dateKey,
+        sourceType: reanalyzed.tip.betConstructor?.isOcrSource ? 'OCR_SCREENSHOT' : 'SCHEDULE',
+      });
+      trackBetIds = tracked.betId;
+      replyHtml = `🎲 <b>วิเคราะห์สูตรใหม่เรียบร้อย (${escapeTelegramHtml(reanalyzed.variationLabel)})</b>\n\n${formatTelegramGoldenMatchMessage(
+        reanalyzed.tip,
+        { dayOffset: reanalyzed.dayOffset, isOcrSource: reanalyzed.tip.betConstructor?.isOcrSource, betId: tracked.betId }
+      )}`;
+      keyboardMode = 'OCR_RESULT';
+    }
   } else if (actionKey === 'today') {
     await sendTelegramInteractiveMessage(
       targetChatId,
@@ -8621,7 +9933,7 @@ async function executeTelegramAction(
       dateKey: slate.thaiInfo.dateKey,
       sourceType: slate.tip.betConstructor?.isOcrSource ? 'OCR_SCREENSHOT' : 'SCHEDULE',
     });
-    trackBetId = tracked.betId;
+    trackBetIds = tracked.betId;
     replyHtml = formatTelegramGoldenMatchMessage(slate.tip, { dayOffset: 0, betId: tracked.betId });
   } else if (actionKey === 'nextday' || actionKey === 'day2') {
     const targetOffset: SupportedDayOffset = actionKey === 'day2' ? 2 : 1;
@@ -8647,7 +9959,7 @@ async function executeTelegramAction(
         dateKey: slate.thaiInfo.dateKey,
         sourceType: slate.tip.betConstructor?.isOcrSource ? 'OCR_SCREENSHOT' : 'SCHEDULE',
       });
-      trackBetId = tracked.betId;
+      trackBetIds = tracked.betId;
       replyHtml = `${formatTelegramGoldenMatchMessage(slate.tip, { dayOffset: targetOffset, betId: tracked.betId })}\n\n✅ <i>ซิงค์ข้อมูลรอบ +${targetOffset} วัน (${slate.matches.filter((m) => !m.id.startsWith('needs-live-sync-')).length} คู่) ลงระบบกลางแล้ว</i>`;
     }
   } else if (actionKey === 'random') {
@@ -8667,7 +9979,7 @@ async function executeTelegramAction(
       dateKey: slate.thaiInfo.dateKey,
       sourceType: updatedTip.betConstructor?.isOcrSource ? 'OCR_SCREENSHOT' : 'SCHEDULE',
     });
-    trackBetId = tracked.betId;
+    trackBetIds = tracked.betId;
     savePersistedState();
     await flushKVSave();
     replyHtml = formatTelegramGoldenMatchMessage(updatedTip, { dayOffset: activeOffset, betId: tracked.betId });
@@ -8695,14 +10007,14 @@ async function executeTelegramAction(
       dateKey: slate.thaiInfo.dateKey,
       sourceType: 'SCHEDULE',
     });
-    trackBetId = tracked.betId;
+    trackBetIds = tracked.betId;
     replyHtml = `${formatTelegramGoldenMatchMessage(slate.tip, { dayOffset: 0, betId: tracked.betId })}\n\n🔄 <b>ซิงค์ตารางจริงล่าสุดแล้ว:</b> วันนี้ ${todayCount} คู่ · รอบต่อไป ${nextCount} คู่`;
   } else if (actionKey === 'list') {
     const [todaySlate, nextSlate] = await Promise.all([resolveSlateForDayOffset(0), resolveSlateForDayOffset(1)]);
     replyHtml = formatTelegramScheduleOverviewHtml(todaySlate, nextSlate);
   }
 
-  const sent = await sendTelegramInteractiveMessage(targetChatId, replyHtml, true, keyboardMode, trackBetId);
+  const sent = await sendTelegramInteractiveMessage(targetChatId, replyHtml, true, keyboardMode, trackBetIds);
   return { ok: sent.ok, replyHtml };
 }
 
@@ -8743,7 +10055,7 @@ async function handleTelegramIncomingUpdate(update: any): Promise<{ handled: boo
       if (HAS_KV_STORE) {
         await refreshLatestStateFromKVForAlbum();
       }
-      const settled = settleBetTrackRecord(betId, actionVerb);
+      const settled = settleBetTrackRecord(betId, actionVerb, { settledBy: 'TELEGRAM' });
 
       if (!settled.ok) {
         if (settled.alreadySettled && settled.record) {
@@ -8836,7 +10148,7 @@ async function handleTelegramIncomingUpdate(update: any): Promise<{ handled: boo
 
     const actionMap: Record<
       string,
-      'today' | 'nextday' | 'day2' | 'random' | 'sync' | 'list' | 'menu' | 'filter' | 'stats' | 'syncweb' | 'reanalyze_ocr' | 'clear_ocr'
+      'today' | 'nextday' | 'day2' | 'random' | 'sync' | 'list' | 'menu' | 'filter' | 'stats' | 'settle' | 'syncweb' | 'reanalyze_ocr' | 'clear_ocr'
     > = {
       'kickai:today': 'today',
       'kickai:nextday': 'nextday',
@@ -8847,6 +10159,7 @@ async function handleTelegramIncomingUpdate(update: any): Promise<{ handled: boo
       'kickai:menu': 'menu',
       'kickai:filter': 'filter',
       'kickai:stats': 'stats',
+      'kickai:settle': 'settle',
       'kickai:syncweb': 'syncweb',
       'kickai:reanalyze_ocr': 'reanalyze_ocr',
       'kickai:clear_ocr': 'clear_ocr',
@@ -8936,6 +10249,10 @@ async function handleTelegramIncomingUpdate(update: any): Promise<{ handled: boo
   if (/^(\/start|\/menu|\/help|เมนู|คำสั่ง)/i.test(lower)) {
     await executeTelegramAction('menu', chatId);
     return { handled: true, action: 'menu' };
+  }
+  if (/^(\/settle|ตรวจผลบอล|ตรวจผล|เช็คผลบอล|เคลียร์บิล)/i.test(lower)) {
+    await executeTelegramAction('settle', chatId);
+    return { handled: true, action: 'settle' };
   }
   if (/^(\/stats|สถิติเข้าหลุด|ดูสถิติ|สถิติ|ผลกำไร|roi)/i.test(lower)) {
     await executeTelegramAction('stats', chatId);
@@ -9109,6 +10426,7 @@ async function registerTelegramBotCommands(): Promise<void> {
         { command: 'today', description: 'ดึงคู่แข่งวันนี้ + ตัวสร้างเดิมพัน' },
         { command: 'next', description: 'โหลดข้อมูลรอบถัดไป (+1 วัน)' },
         { command: 'next2', description: 'โหลดข้อมูลรอบมะรืน (+2 วัน)' },
+        { command: 'settle', description: 'ตรวจผลบอลและเคลียร์บิลค้างอัตโนมัติ' },
         { command: 'stats', description: 'ดูสถิติเข้า-หลุดรายสัปดาห์ & ROI' },
         { command: 'random', description: 'สุ่มคัดคู่เด่น 1xBet ใหม่' },
         { command: 'clear', description: 'ล้างข้อมูลคู่แข่งขันจากการสแกนรูป' },
@@ -9716,6 +11034,37 @@ app.all(['/api/cron-daily', '/api/health', '/api/cron', '/api/cron-check'], asyn
     },
     message: 'KickAI Vercel Cron & API Worker is alive (06:00 Daily Rollover + 06:30 Telegram Alert).',
   });
+});
+
+// 14.4 Vercel Cron Morning Auto-Settle Win/Loss Engine (/api/cron-settle - 06:15 AM Asia/Bangkok)
+app.all('/api/cron-settle', async (req, res) => {
+  const cronSecret = process.env.CRON_SECRET?.trim();
+  if (cronSecret) {
+    const authHeader = String(req.headers.authorization || '');
+    if (authHeader !== `Bearer ${cronSecret}`) {
+      res.status(401).json({ success: false, error: 'UNAUTHORIZED_CRON_SECRET' });
+      return;
+    }
+  }
+
+  try {
+    const dryRun = req.query.dryRun === '1';
+    const forceReport = req.query.force === '1';
+    const result = await runAutoSettlePendingBets({
+      sendTelegramReport: !dryRun && req.query.notify !== '0',
+      onlyNotifyWhenSettled: !forceReport,
+      triggerLabel: '(รอบเช้า 06:15 น.)',
+    });
+    res.json({
+      success: true,
+      ...result,
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      error: err?.message || 'AUTO_SETTLE_ERROR',
+    });
+  }
 });
 
 // 14.5 Vercel Cron Pre-Close 1-Hour Reminder Endpoint (/api/cron/toto-reminder)
