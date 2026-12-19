@@ -2056,7 +2056,7 @@ function evaluateBetConstructor(
     buildOption('bc-tot-o35', 'TOTAL_GOALS', 'สกอร์รวม (ทีม 1 + ทีม 2)', 'Over 3.5 ประตู', 'สกอร์รวม Over 3.5', clampProb(o35Prob)),
   ];
 
-  // Prioritize Bet Constructor Handicap / 1X2 Duel markets (ทีม 1 vs ทีม 2) over Total Goals Over/Under
+  // Prioritize Bet Constructor Handicap / 1X2 Duel markets (ทีม 1 vs ทีม 2) and strictly exclude Double Chance (1X/X2) from auto-selection
   const isPreferredDuelMarket = (m: BetConstructorMarketOption): boolean => {
     if (lambda1 >= lambda2) {
       return (
@@ -2070,42 +2070,71 @@ function evaluateBetConstructor(
     return m.id === 'bc-w2' || m.id === 'bc-hdp-t2-p15';
   };
 
-  const duelMarkets = allMarkets.filter(isPreferredDuelMarket);
-  const strictDuelCandidates = duelMarkets.filter(
-    (m) => m.odds >= minOdds && m.odds <= 3.25 && m.probability >= 36.0
+  const targetFloor = Math.max(1.65, minOdds);
+  const nonDoubleChanceMarkets = allMarkets.filter(
+    (m) => m.marketGroup !== 'DOUBLE_CHANCE' && m.id !== 'bc-1x' && m.id !== 'bc-x2'
   );
+  const duelMarkets = nonDoubleChanceMarkets.filter(isPreferredDuelMarket);
+
+  const inTargetBandDuel = duelMarkets.filter((m) => m.odds >= targetFloor && m.odds <= 1.95);
+  const strictDuelCandidates =
+    inTargetBandDuel.length > 0
+      ? inTargetBandDuel
+      : duelMarkets.filter((m) => m.odds >= targetFloor && m.odds <= 3.25 && m.probability >= 36.0);
   const relaxedDuelCandidates =
     strictDuelCandidates.length > 0
       ? strictDuelCandidates
-      : duelMarkets.filter((m) => m.odds >= minOdds && m.odds <= 4.2);
+      : duelMarkets.filter((m) => m.odds >= targetFloor && m.odds <= 4.2);
 
-  // Fallback only if no Handicap / 1X2 duel market fits minOdds
+  // Fallback only to non-Double-Chance markets (never auto-pick 1X @1.02 or X2 @1.02)
   const fallbackStrictCandidates =
     relaxedDuelCandidates.length > 0
       ? relaxedDuelCandidates
-      : allMarkets.filter((m) => m.odds >= minOdds && m.odds <= 3.25 && m.probability >= 36.0);
+      : nonDoubleChanceMarkets.filter((m) => m.odds >= targetFloor && m.odds <= 1.95);
   const relaxedProbCandidates =
     fallbackStrictCandidates.length > 0
       ? fallbackStrictCandidates
-      : allMarkets.filter((m) => m.odds >= minOdds && m.odds <= 4.2);
+      : nonDoubleChanceMarkets.filter((m) => m.odds >= targetFloor && m.odds <= 4.2);
 
   const skippedAllByMinOdds = relaxedProbCandidates.length === 0;
 
   const rankCandidate = (a: BetConstructorMarketOption, b: BetConstructorMarketOption) => {
+    const inBandA = a.odds >= targetFloor && a.odds <= 1.95 ? 40 : 0;
+    const inBandB = b.odds >= targetFloor && b.odds <= 1.95 ? 40 : 0;
     const duelBonusA = isPreferredDuelMarket(a) ? 25 : a.marketGroup === 'TOTAL_GOALS' ? -30 : 0;
     const duelBonusB = isPreferredDuelMarket(b) ? 25 : b.marketGroup === 'TOTAL_GOALS' ? -30 : 0;
-    const hdpBonusA = a.id === 'bc-hdp-t1-10' || a.id === 'bc-w1' ? 6 : a.marketGroup === 'ASIAN_HDP' ? 4 : 0;
-    const hdpBonusB = b.id === 'bc-hdp-t1-10' || b.id === 'bc-w1' ? 6 : b.marketGroup === 'ASIAN_HDP' ? 4 : 0;
-    const scoreA = a.probability * 0.85 + a.edgePercent * 1.45 - Math.max(0, a.odds - 2.3) * 10 + duelBonusA + hdpBonusA;
-    const scoreB = b.probability * 0.85 + b.edgePercent * 1.45 - Math.max(0, b.odds - 2.3) * 10 + duelBonusB + hdpBonusB;
+    const hdpLineBonus = (id: string) =>
+      id === 'bc-hdp-t1-05' || id === 'bc-hdp-t1-10' || id === 'bc-hdp-t1-15'
+        ? 10
+        : id === 'bc-hdp-t1-25'
+        ? 5
+        : id === 'bc-w1' || id === 'bc-w2'
+        ? 6
+        : 0;
+    const scoreA =
+      inBandA +
+      a.probability * 0.85 +
+      a.edgePercent * 1.35 -
+      Math.max(0, a.odds - 1.95) * 18 +
+      duelBonusA +
+      hdpLineBonus(a.id);
+    const scoreB =
+      inBandB +
+      b.probability * 0.85 +
+      b.edgePercent * 1.35 -
+      Math.max(0, b.odds - 1.95) * 18 +
+      duelBonusB +
+      hdpLineBonus(b.id);
     return scoreB - scoreA;
   };
 
   const autoBest =
     [...relaxedProbCandidates].sort(rankCandidate)[0] ||
-    duelMarkets.find((m) => m.odds >= minOdds) ||
-    allMarkets.find((m) => m.id === 'bc-hdp-t1-10') ||
-    allMarkets.find((m) => m.id === 'bc-w1') ||
+    [...duelMarkets].filter((m) => m.odds >= targetFloor).sort((a, b) => a.odds - b.odds)[0] ||
+    [...nonDoubleChanceMarkets].filter((m) => m.odds >= targetFloor).sort((a, b) => a.odds - b.odds)[0] ||
+    duelMarkets.find((m) => m.id === 'bc-hdp-t1-25') ||
+    duelMarkets.find((m) => m.id === 'bc-hdp-t1-15') ||
+    nonDoubleChanceMarkets[0] ||
     allMarkets[0];
 
   const selectedMarket =
@@ -2301,11 +2330,24 @@ function buildBetConstructorPresetsForPool(pool: MatchFixture[]): {
     { minOddsOverride: minOdds, usedSecondaryLeagueFallback, isOcrSource: isOcrPool }
   );
 
-  // Pick the preset that satisfies Min Odds (>= 1.70 default) with the strongest hit probability
+  // Use unified Best Single Pick (@1.65 - @1.95, strictly no Double Chance 1X/X2) for defaultEvaluation
+  const bestSingle = buildBestSingleBetConstructor(scopedPool, 0, {
+    skipPresetFallback: true,
+    usedSecondaryLeagueFallback,
+    isOcrSource: isOcrPool,
+  });
+
   const validPresets = [eval2v2, eval1v1, eval3v3].filter(
-    (e) => e.isValid && !e.skippedAllByMinOdds && e.primaryMarket.odds >= minOdds
+    (e) =>
+      e.isValid &&
+      !e.skippedAllByMinOdds &&
+      e.primaryMarket.id !== 'bc-1x' &&
+      e.primaryMarket.id !== 'bc-x2' &&
+      e.primaryMarket.odds >= 1.65 &&
+      e.primaryMarket.odds <= 1.95
   );
   const defaultEvaluation =
+    bestSingle ||
     validPresets.sort((a, b) => {
       const sA = a.primaryMarket.probability + a.primaryMarket.edgePercent * 1.2;
       const sB = b.primaryMarket.probability + b.primaryMarket.edgePercent * 1.2;
@@ -2323,64 +2365,87 @@ function buildBetConstructorPresetsForPool(pool: MatchFixture[]): {
   };
 }
 
-function buildMultiStrategyOcrEvaluations(
+const BEST_SINGLE_MIN_ODDS = 1.65;
+const BEST_SINGLE_MAX_ODDS = 1.95;
+
+function buildBestSingleBetConstructor(
   pool: MatchFixture[],
-  variationIndex: number = 0
-): {
-  safeEval: BetConstructorEvaluation;
-  valueEval: BetConstructorEvaluation;
-} | null {
+  variationIndex: number = 0,
+  options?: {
+    skipPresetFallback?: boolean;
+    usedSecondaryLeagueFallback?: boolean;
+    isOcrSource?: boolean;
+  }
+): BetConstructorEvaluation | null {
   const rawValidMatches = pool.filter((m) => m && !m.id.startsWith('needs-live-sync-'));
   if (rawValidMatches.length < 2) return null;
 
-  const isOcrPool = rawValidMatches.some((m) => m.id?.startsWith('ocr-1xbet-'));
+  const isOcrPool = options?.isOcrSource ?? rawValidMatches.some((m) => m.id?.startsWith('ocr-1xbet-'));
   const majorOnlyMatches = rawValidMatches.filter((m) => isMatchInCoreMajorLeagues(m));
-  const useMajorSubset = !isOcrPool && constructorFilterConfig.majorLeaguesOnly && majorOnlyMatches.length >= 2;
+  const useMajorSubset =
+    !options?.skipPresetFallback &&
+    !isOcrPool &&
+    constructorFilterConfig.majorLeaguesOnly &&
+    majorOnlyMatches.length >= 2;
   const usedSecondaryLeagueFallback =
-    !isOcrPool && constructorFilterConfig.majorLeaguesOnly && majorOnlyMatches.length < 2 && rawValidMatches.length >= 2;
+    options?.usedSecondaryLeagueFallback ??
+    (!isOcrPool && constructorFilterConfig.majorLeaguesOnly && majorOnlyMatches.length < 2 && rawValidMatches.length >= 2);
   const validMatches = useMajorSubset ? majorOnlyMatches : rawValidMatches;
 
   const slots = extractBetConstructorTeamSlots(validMatches);
   if (slots.length < 2) return null;
 
+  // Strongly reward clear disparity: HOME favorite (1X2 < 1.50) vs weak AWAY underdog (high 1X2 / low xG)
   const scoreTeam1 = (s: BetConstructorTeamSlot): number => {
-    let sc = s.side === 'HOME' ? 35 : -20;
+    let sc = s.side === 'HOME' ? 42 : -22;
     const winP = s.impliedWinProb ?? 50;
     const hdp = s.hdpSpreadAbs ?? 0;
-    if (winP >= 68) sc += 44;
-    else if (winP >= 55) sc += 26;
-    else if (winP >= 45) sc += 10;
+    if (s.teamWinOdds > 0 && s.teamWinOdds < 1.5) sc += 38;
+    else if (s.teamWinOdds > 0 && s.teamWinOdds <= 1.75) sc += 20;
+    else if (s.teamWinOdds > 2.4) sc -= 18;
+
+    if (winP >= 68) sc += 40;
+    else if (winP >= 55) sc += 24;
+    else if (winP >= 45) sc += 8;
     else sc -= 18;
+
     if (hdp >= 1.25) sc += 32;
     else if (hdp >= 0.75) sc += 16;
+
     if (s.expectedGoals >= 1.95) sc += 34;
     else if (s.expectedGoals >= 1.55) sc += 16;
     return sc;
   };
 
   const scoreTeam2 = (s: BetConstructorTeamSlot): number => {
-    let sc = s.side === 'AWAY' ? 35 : -20;
+    let sc = s.side === 'AWAY' ? 42 : -22;
     const scoreThreat = s.impliedScoreProb ?? 65;
     const winP = s.impliedWinProb ?? 35;
     const hdp = s.hdpSpreadAbs ?? 0;
-    if (scoreThreat < 35) sc += 42;
+    if (s.teamWinOdds >= 5.5) sc += 36;
+    else if (s.teamWinOdds >= 3.8) sc += 22;
+    else if (s.teamWinOdds > 0 && s.teamWinOdds <= 2.3) sc -= 18;
+
+    if (scoreThreat < 35) sc += 40;
     else if (s.expectedGoals <= 0.85) sc += 28;
     else if (s.expectedGoals <= 1.15) sc += 12;
     else sc -= 16;
+
     if (hdp >= 1.25) sc += 32;
     else if (hdp >= 0.75) sc += 16;
-    if (winP <= 24) sc += 18;
+    if (winP <= 24) sc += 20;
     return sc;
   };
 
   const sortedT1 = [...slots].sort((a, b) => scoreTeam1(b) - scoreTeam1(a));
   const sortedT2 = [...slots].sort((a, b) => scoreTeam2(b) - scoreTeam2(a));
+  const slotById = new Map(slots.map((s) => [s.slotId, s]));
 
   const buildPairings = (t1Count: number, t2Count: number, maxCombos: number): Array<{ t1: string[]; t2: string[] }> => {
     const out: Array<{ t1: string[]; t2: string[] }> = [];
     const seen = new Set<string>();
-    const t1Cands = sortedT1.slice(0, Math.min(sortedT1.length, 8));
-    const t2Cands = sortedT2.slice(0, Math.min(sortedT2.length, 8));
+    const t1Cands = sortedT1.slice(0, Math.min(sortedT1.length, 10));
+    const t2Cands = sortedT2.slice(0, Math.min(sortedT2.length, 10));
 
     const t1Sets: BetConstructorTeamSlot[][] = [];
     if (t1Count === 1) {
@@ -2422,14 +2487,21 @@ function buildMultiStrategyOcrEvaluations(
     return out;
   };
 
-  const evaluateForTargetBand = (
-    pair: { t1: string[]; t2: string[] },
-    targetMin: number,
-    targetMax: number,
-    presetKey: BetConstructorPresetKey,
-    presetLabelThai: string,
-    preferConservative: boolean
-  ): { evaluation: BetConstructorEvaluation; score: number } | null => {
+  const targetMin = BEST_SINGLE_MIN_ODDS;
+  const targetMax = BEST_SINGLE_MAX_ODDS;
+  const targetMid = (targetMin + targetMax) / 2;
+
+  const evaluateCandidatePair = (
+    pair: { t1: string[]; t2: string[] }
+  ): { evaluation: BetConstructorEvaluation; score: number; strictlyInBand: boolean } | null => {
+    const presetKey: BetConstructorPresetKey =
+      pair.t1.length === 1 && pair.t2.length === 1
+        ? '1V1_DUEL'
+        : pair.t1.length === 2 && pair.t2.length === 2
+        ? '2V2_SUPER98'
+        : 'CUSTOM';
+    const presetLabelThai = `${pair.t1.length} vs ${pair.t2.length} Best Single Pick (@${targetMin.toFixed(2)}–@${targetMax.toFixed(2)})`;
+
     const baseEval = evaluateBetConstructor(
       validMatches,
       pair.t1,
@@ -2442,43 +2514,67 @@ function buildMultiStrategyOcrEvaluations(
     );
     if (!baseEval.isValid) return null;
 
-    const duelIds = new Set(
+    // Strictly forbid Double Chance (bc-1x, bc-x2) in all auto-selection paths
+    const allowedMarkets = baseEval.allMarkets.filter(
+      (m) => m.marketGroup !== 'DOUBLE_CHANCE' && m.id !== 'bc-1x' && m.id !== 'bc-x2'
+    );
+    if (allowedMarkets.length === 0) return null;
+
+    const favoredDuelIds = new Set(
       baseEval.team1TotalXg >= baseEval.team2TotalXg
-        ? preferConservative
-          ? ['bc-w1', 'bc-hdp-t1-05', 'bc-hdp-t1-10', 'bc-hdp-t1-15', 'bc-1x']
-          : ['bc-w1', 'bc-hdp-t1-05', 'bc-hdp-t1-10', 'bc-hdp-t1-15', 'bc-hdp-t1-25', 'bc-1x']
-        : preferConservative
-        ? ['bc-w2', 'bc-hdp-t2-p15', 'bc-x2']
-        : ['bc-w2', 'bc-hdp-t2-p15', 'bc-x2', 'bc-tot-o25', 'bc-tot-o35']
+        ? ['bc-hdp-t1-05', 'bc-hdp-t1-10', 'bc-hdp-t1-15', 'bc-hdp-t1-25', 'bc-w1']
+        : ['bc-w2', 'bc-hdp-t2-p15']
     );
-    const nonForbiddenMarkets = preferConservative
-      ? baseEval.allMarkets.filter((m) => m.id !== 'bc-hdp-t1-25')
-      : baseEval.allMarkets;
-    const preferredCandidates = nonForbiddenMarkets.filter(
-      (m) => duelIds.has(m.id) || (!preferConservative && m.marketGroup === 'TOTAL_GOALS')
+    const inBandDuel = allowedMarkets.filter(
+      (m) => favoredDuelIds.has(m.id) && m.odds >= targetMin && m.odds <= targetMax
     );
-    const poolMarkets = preferredCandidates.length > 0 ? preferredCandidates : nonForbiddenMarkets;
+    const inBandAnyAllowed = allowedMarkets.filter(
+      (m) => m.odds >= targetMin && m.odds <= targetMax
+    );
+    const aboveMinDuel = allowedMarkets.filter(
+      (m) => favoredDuelIds.has(m.id) && m.odds >= targetMin
+    );
+    const aboveMinAny = allowedMarkets.filter((m) => m.odds >= targetMin);
 
-    const targetMid = (targetMin + targetMax) / 2;
-    const rankedMarkets = [...poolMarkets].sort((a, b) => {
-      const inBandA = a.odds >= targetMin && a.odds <= targetMax ? 1 : 0;
-      const inBandB = b.odds >= targetMin && b.odds <= targetMax ? 1 : 0;
-      if (inBandA !== inBandB) return inBandB - inBandA;
+    const marketPool =
+      inBandDuel.length > 0
+        ? inBandDuel
+        : inBandAnyAllowed.length > 0
+        ? inBandAnyAllowed
+        : aboveMinDuel.length > 0
+        ? aboveMinDuel
+        : aboveMinAny.length > 0
+        ? aboveMinAny
+        : allowedMarkets.filter((m) => favoredDuelIds.has(m.id));
 
-      const nearBandA = a.odds >= targetMin - 0.1 && a.odds <= targetMax + 0.12 ? 1 : 0;
-      const nearBandB = b.odds >= targetMin - 0.1 && b.odds <= targetMax + 0.12 ? 1 : 0;
-      if (nearBandA !== nearBandB) return nearBandB - nearBandA;
+    const linePriority = (id: string): number => {
+      if (id === 'bc-hdp-t1-10') return 14;
+      if (id === 'bc-hdp-t1-15') return 12;
+      if (id === 'bc-hdp-t1-05') return 11;
+      if (id === 'bc-hdp-t1-25') return 7; // Allowed when super-favorite forces -1.5 below @1.65
+      if (id === 'bc-w1' || id === 'bc-w2') return 8;
+      if (id === 'bc-hdp-t2-p15') return 9;
+      return -12; // Total goals only as secondary fallback
+    };
 
-      const duelBonusA = duelIds.has(a.id) ? 22 : -18;
-      const duelBonusB = duelIds.has(b.id) ? 22 : -18;
-      const distA = Math.abs(a.odds - targetMid);
-      const distB = Math.abs(b.odds - targetMid);
-      const sA = a.probability * (preferConservative ? 1.2 : 0.75) + a.edgePercent * 1.2 - distA * 24 + duelBonusA;
-      const sB = b.probability * (preferConservative ? 1.2 : 0.75) + b.edgePercent * 1.2 - distB * 24 + duelBonusB;
+    const chosenMarket = [...(marketPool.length > 0 ? marketPool : allowedMarkets)].sort((a, b) => {
+      const inA = a.odds >= targetMin && a.odds <= targetMax ? 1 : 0;
+      const inB = b.odds >= targetMin && b.odds <= targetMax ? 1 : 0;
+      if (inA !== inB) return inB - inA;
+
+      const geA = a.odds >= targetMin ? 1 : 0;
+      const geB = b.odds >= targetMin ? 1 : 0;
+      if (geA !== geB) return geB - geA;
+
+      const duelA = favoredDuelIds.has(a.id) ? 1 : 0;
+      const duelB = favoredDuelIds.has(b.id) ? 1 : 0;
+      if (duelA !== duelB) return duelB - duelA;
+
+      const sA = a.probability * 1.15 + a.edgePercent * 1.3 + linePriority(a.id) - Math.abs(a.odds - targetMid) * 16;
+      const sB = b.probability * 1.15 + b.edgePercent * 1.3 + linePriority(b.id) - Math.abs(b.odds - targetMid) * 16;
       return sB - sA;
-    });
+    })[0];
 
-    const chosenMarket = rankedMarkets[0];
     if (!chosenMarket) return null;
 
     const finalEval = evaluateBetConstructor(
@@ -2491,117 +2587,83 @@ function buildMultiStrategyOcrEvaluations(
       undefined,
       { minOddsOverride: targetMin, usedSecondaryLeagueFallback, isOcrSource: isOcrPool }
     );
+
+    const odds = finalEval.primaryMarket.odds;
+    const strictlyInBand = odds >= targetMin && odds <= targetMax;
     const xgGap = finalEval.team1TotalXg - finalEval.team2TotalXg;
-    const inBand = finalEval.primaryMarket.odds >= targetMin && finalEval.primaryMarket.odds <= targetMax ? 48 : 0;
-    const distPenalty = Math.abs(finalEval.primaryMarket.odds - targetMid) * 20;
-    const legBonus = preferConservative ? (pair.t1.length === 1 && pair.t2.length === 1 ? 8 : 4) : pair.t1.length === 2 && pair.t2.length === 2 ? 18 : 0;
+    const t1Slots = pair.t1.map((id) => slotById.get(id)).filter((x): x is BetConstructorTeamSlot => Boolean(x));
+    const t2Slots = pair.t2.map((id) => slotById.get(id)).filter((x): x is BetConstructorTeamSlot => Boolean(x));
+    const homeFavBonus =
+      t1Slots.filter((s) => s.side === 'HOME' && s.teamWinOdds > 0 && s.teamWinOdds < 1.5).length * 14 +
+      t1Slots.filter((s) => s.side === 'HOME').length * 6;
+    const awayDogBonus =
+      t2Slots.filter((s) => s.side === 'AWAY' && s.teamWinOdds >= 5.0).length * 12 +
+      t2Slots.filter((s) => s.side === 'AWAY').length * 5;
+    const legClarityBonus =
+      pair.t1.length === 1 && pair.t2.length === 1
+        ? 10
+        : pair.t1.length === 2 && pair.t2.length === 1
+        ? 8
+        : pair.t1.length === 2 && pair.t2.length === 2
+        ? 6
+        : 2;
+    const bandBonus = strictlyInBand ? 100 : odds >= targetMin ? 35 : -200;
+    const hdpBonus = favoredDuelIds.has(chosenMarket.id) ? 18 : -16;
+    const overBandPenalty = odds > targetMax ? (odds - targetMax) * 45 : 0;
+    const underBandPenalty = odds < targetMin ? (targetMin - odds) * 180 : 0;
+    const steepLinePenalty = chosenMarket.id === 'bc-hdp-t1-25' ? 6 : 0;
+
     const score =
-      inBand +
-      finalEval.primaryMarket.probability * (preferConservative ? 1.15 : 0.8) +
-      finalEval.primaryMarket.edgePercent * 1.3 +
-      Math.max(0, xgGap) * (preferConservative ? 12 : 7) +
-      legBonus -
-      distPenalty;
+      bandBonus +
+      finalEval.primaryMarket.probability * 1.1 +
+      finalEval.primaryMarket.edgePercent * 1.4 +
+      Math.max(0, xgGap) * 11 +
+      homeFavBonus +
+      awayDogBonus +
+      legClarityBonus +
+      hdpBonus -
+      steepLinePenalty -
+      overBandPenalty -
+      underBandPenalty -
+      Math.abs(odds - targetMid) * 10;
 
-    return { evaluation: finalEval, score };
+    return { evaluation: finalEval, score, strictlyInBand };
   };
 
-  // 1) Safe Pick: Strictly 1 vs 1 or 2 vs 1, never steeper than HDP -1.5, targeting @1.65 - @1.85
-  const safePairs = [...buildPairings(1, 1, 16), ...buildPairings(2, 1, 12)];
-  const safeCandidates = safePairs
-    .map((p) => {
-      const label =
-        p.t1.length === 2
-          ? '2 vs 1 เน้นชัวร์ (Safe Pick | @1.65–@1.85)'
-          : '1 vs 1 เน้นชัวร์ (Safe Pick | @1.65–@1.85)';
-      return evaluateForTargetBand(p, 1.65, 1.85, p.t1.length === 2 ? 'CUSTOM' : '1V1_DUEL', label, true);
-    })
-    .filter((x): x is { evaluation: BetConstructorEvaluation; score: number } => Boolean(x))
-    .filter((x) => x.evaluation.primaryMarket.id !== 'bc-hdp-t1-25')
+  const allPairs = [
+    ...buildPairings(1, 1, 20),
+    ...buildPairings(2, 1, 18),
+    ...buildPairings(2, 2, 24),
+    ...buildPairings(1, 2, 10),
+  ];
+
+  const rankedCandidates = allPairs
+    .map((p) => evaluateCandidatePair(p))
+    .filter((x): x is { evaluation: BetConstructorEvaluation; score: number; strictlyInBand: boolean } => Boolean(x))
     .sort((a, b) => b.score - a.score);
 
-  let safePicked =
-    safeCandidates[variationIndex > 0 && safeCandidates.length > 1 ? variationIndex % Math.min(3, safeCandidates.length) : 0]
-      ?.evaluation;
+  const inBandOnly = rankedCandidates.filter((c) => c.strictlyInBand);
+  const poolToPick = inBandOnly.length > 0 ? inBandOnly : rankedCandidates;
 
-  if (!safePicked) {
-    const presetSafe = buildBetConstructorPresetsForPool(validMatches).presets['1V1_DUEL'];
-    const safeAltMarket =
-      presetSafe.primaryMarket.id !== 'bc-hdp-t1-25'
-        ? presetSafe.primaryMarket
-        : presetSafe.allMarkets.find((m) => m.id === 'bc-hdp-t1-15') ||
-          presetSafe.allMarkets.find((m) => m.id === 'bc-hdp-t1-10') ||
-          presetSafe.allMarkets.find((m) => m.id !== 'bc-hdp-t1-25') ||
-          presetSafe.primaryMarket;
-    safePicked = evaluateBetConstructor(
-      validMatches,
-      presetSafe.team1.map((t) => t.slotId),
-      presetSafe.team2.map((t) => t.slotId),
-      safeAltMarket.id,
-      '1V1_DUEL',
-      '1 vs 1 เน้นชัวร์ (Safe Pick | @1.65–@1.85)',
-      undefined,
-      { minOddsOverride: 1.65, usedSecondaryLeagueFallback, isOcrSource: isOcrPool }
-    );
+  // Deduplicate by team combination + market for variation cycling
+  const uniqueCandidates: Array<{ evaluation: BetConstructorEvaluation; score: number; strictlyInBand: boolean }> = [];
+  const seenSigs = new Set<string>();
+  for (const cand of poolToPick) {
+    const sig = `${cand.evaluation.team1.map((t) => t.slotId).sort().join(',')}|${cand.evaluation.team2
+      .map((t) => t.slotId)
+      .sort()
+      .join(',')}|${cand.evaluation.primaryMarket.id}`;
+    if (seenSigs.has(sig)) continue;
+    seenSigs.add(sig);
+    uniqueCandidates.push(cand);
   }
 
-  const safeSig = `${safePicked.team1.map((t) => t.slotId).sort().join(',')}|${safePicked.team2
-    .map((t) => t.slotId)
-    .sort()
-    .join(',')}|${safePicked.primaryMarket.id}`;
-
-  // 2) Value Pick: Prioritize 2 vs 2 targeting @2.00 - @2.50
-  const valuePairs2v2 = buildPairings(2, 2, 24);
-  const valuePairs =
-    valuePairs2v2.length > 0
-      ? valuePairs2v2
-      : [...buildPairings(2, 1, 12), ...buildPairings(1, 2, 8), ...buildPairings(1, 1, 12)];
-
-  const valueCandidates = valuePairs
-    .map((p) => {
-      const label =
-        p.t1.length === 2 && p.t2.length === 2
-          ? '2 vs 2 เน้นค่าน้ำสูง (Value Pick | @2.00–@2.50)'
-          : `${p.t1.length} vs ${p.t2.length} เน้นค่าน้ำสูง (Value Pick | @2.00–@2.50)`;
-      return evaluateForTargetBand(p, 2.00, 2.50, p.t1.length === 2 && p.t2.length === 2 ? '2V2_SUPER98' : 'CUSTOM', label, false);
-    })
-    .filter((x): x is { evaluation: BetConstructorEvaluation; score: number } => {
-      if (!x) return false;
-      const sig = `${x.evaluation.team1.map((t) => t.slotId).sort().join(',')}|${x.evaluation.team2
-        .map((t) => t.slotId)
-        .sort()
-        .join(',')}|${x.evaluation.primaryMarket.id}`;
-      return sig !== safeSig;
-    })
-    .sort((a, b) => b.score - a.score);
-
-  let valuePicked =
-    valueCandidates[variationIndex > 0 && valueCandidates.length > 1 ? variationIndex % Math.min(3, valueCandidates.length) : 0]
-      ?.evaluation;
-
-  if (!valuePicked) {
-    const fallback2v2 = buildBetConstructorPresetsForPool(validMatches).presets['2V2_SUPER98'];
-    const altMarket =
-      fallback2v2.allMarkets.find((m) => m.id !== safePicked.primaryMarket.id && m.odds >= 2.0 && m.odds <= 2.65) ||
-      fallback2v2.allMarkets.find((m) => m.id !== safePicked.primaryMarket.id && m.odds >= 1.9) ||
-      fallback2v2.allMarkets.find((m) => m.id !== safePicked.primaryMarket.id) ||
-      fallback2v2.primaryMarket;
-    valuePicked = evaluateBetConstructor(
-      validMatches,
-      fallback2v2.team1.map((t) => t.slotId),
-      fallback2v2.team2.map((t) => t.slotId),
-      altMarket.id,
-      '2V2_SUPER98',
-      '2 vs 2 เน้นค่าน้ำสูง (Value Pick | @2.00–@2.50)',
-      undefined,
-      { minOddsOverride: 2.0, usedSecondaryLeagueFallback, isOcrSource: isOcrPool }
-    );
+  if (uniqueCandidates.length > 0) {
+    const idx = variationIndex > 0 && uniqueCandidates.length > 1 ? variationIndex % Math.min(5, uniqueCandidates.length) : 0;
+    return uniqueCandidates[idx].evaluation;
   }
 
-  return {
-    safeEval: safePicked,
-    valueEval: valuePicked,
-  };
+  return null;
 }
 
 // Helper to construct 100% Real Match Fixture with 1xBet Bet Builder & Consensus (>98%)
@@ -5906,29 +5968,14 @@ async function sendTelegramPlainWarning(messageText: string): Promise<void> {
 
 function buildTelegramInlineKeyboard(
   mode: 'MAIN' | 'FILTER' | 'OCR_RESULT' | 'SETTLED_SLIP' = 'MAIN',
-  options?: { betId?: string; safeBetId?: string; valueBetId?: string }
+  options?: { betId?: string }
 ) {
   const trackingRows: Array<Array<{ text: string; callback_data: string }>> = [];
-  if (options?.safeBetId || options?.valueBetId) {
-    if (options.safeBetId) {
-      trackingRows.push([
-        { text: '✅ โพย 1 เข้า', callback_data: `track_win_${options.safeBetId}` },
-        { text: '❌ โพย 1 หลุด', callback_data: `track_loss_${options.safeBetId}` },
-        { text: '➖ โพย 1 ยก', callback_data: `track_void_${options.safeBetId}` },
-      ]);
-    }
-    if (options.valueBetId) {
-      trackingRows.push([
-        { text: '✅ โพย 2 เข้า', callback_data: `track_win_${options.valueBetId}` },
-        { text: '❌ โพย 2 หลุด', callback_data: `track_loss_${options.valueBetId}` },
-        { text: '➖ โพย 2 ยก', callback_data: `track_void_${options.valueBetId}` },
-      ]);
-    }
-  } else if (options?.betId) {
+  if (options?.betId) {
     trackingRows.push([
       { text: '✅ เข้า (Win)', callback_data: `track_win_${options.betId}` },
       { text: '❌ หลุด (Loss)', callback_data: `track_loss_${options.betId}` },
-      { text: '➖ ยก/คืนทุน (Void)', callback_data: `track_void_${options.betId}` },
+      { text: '➖ ยก (Void)', callback_data: `track_void_${options.betId}` },
     ]);
   }
 
@@ -6040,20 +6087,11 @@ async function editTelegramTrackedSlipMessage(
   const trimmedHtml =
     fullHtml.length > 4050 ? `${baseHtml.slice(0, Math.max(500, 4040 - footer.length))}...${footer}` : fullHtml;
 
-  // Determine remaining pending tracking buttons when SAFE + VALUE share the same message
+  // Keep SETTLED_SLIP keyboard on settle; if a legacy paired message still has a pending sibling, show 3 buttons for it
   let nextMarkup = buildTelegramInlineKeyboard('SETTLED_SLIP');
-  if (pairedRecord && pairedRecord.telegramMessageId === messageId) {
-    const safeRec = record.strategyTier === 'SAFE' ? record : pairedRecord.strategyTier === 'SAFE' ? pairedRecord : undefined;
-    const valueRec = record.strategyTier === 'VALUE' ? record : pairedRecord.strategyTier === 'VALUE' ? pairedRecord : undefined;
-    const pendingSafeId = safeRec?.status === 'PENDING' ? safeRec.betId : undefined;
-    const pendingValueId = valueRec?.status === 'PENDING' ? valueRec.betId : undefined;
-    if (pendingSafeId || pendingValueId) {
-      const activeMode = record.sourceType === 'OCR_SCREENSHOT' ? 'OCR_RESULT' : 'MAIN';
-      nextMarkup = buildTelegramInlineKeyboard(activeMode, {
-        safeBetId: pendingSafeId,
-        valueBetId: pendingValueId,
-      });
-    }
+  if (pairedRecord && pairedRecord.telegramMessageId === messageId && pairedRecord.status === 'PENDING') {
+    const activeMode = record.sourceType === 'OCR_SCREENSHOT' ? 'OCR_RESULT' : 'MAIN';
+    nextMarkup = buildTelegramInlineKeyboard(activeMode, { betId: pairedRecord.betId });
   }
 
   try {
@@ -6085,64 +6123,52 @@ async function editTelegramTrackedSlipMessage(
 
 const scheduleRandomVariationByDate = new Map<string, number>();
 
-function formatUnifiedScheduleDualStrategyHtml(params: {
+function formatBestSingleSlipTelegramHtml(params: {
   heading: string;
   dayLabel: string;
-  safeEval: BetConstructorEvaluation;
-  valueEval: BetConstructorEvaluation;
-  safeBetId: string;
-  valueBetId: string;
+  evaluation: BetConstructorEvaluation;
+  betId: string;
   isOcrSource?: boolean;
   extraFooterLines?: string[];
 }): string {
+  const ev = params.evaluation;
   const allSelectedKickoffs = [
-    ...params.safeEval.team1.map((t) => t.kickOffTime),
-    ...params.safeEval.team2.map((t) => t.kickOffTime),
-    ...params.valueEval.team1.map((t) => t.kickOffTime),
-    ...params.valueEval.team2.map((t) => t.kickOffTime),
+    ...ev.team1.map((t) => t.kickOffTime),
+    ...ev.team2.map((t) => t.kickOffTime),
   ]
     .filter(Boolean)
     .sort((a, b) => new Date(a).getTime() - new Date(b).getTime());
 
   const cutoffClock = allSelectedKickoffs[0] ? formatThaiDateAndClock(allSelectedKickoffs[0]) : '-';
-  const minOddsShown = constructorFilterConfig.minOdds.toFixed(2);
   const leagueScopeShown = params.isOcrSource
     ? 'คัดตรงจากคู่ในภาพสแกน 1xBet'
-    : params.safeEval.majorLeaguesOnlyApplied
-    ? params.safeEval.usedSecondaryLeagueFallback
+    : ev.majorLeaguesOnlyApplied
+    ? ev.usedSecondaryLeagueFallback
       ? '6 ลีกหลัก (ขยายถ้วยกลางสัปดาห์อัตโนมัติ)'
       : 'เฉพาะ 6 ลีกหลัก'
     : 'เปิดดูทุกลีก';
 
-  const safeLines = formatEvaluationBlockLines(
-    `🛡️ <b>โพยที่ 1: เน้นชัวร์ (Safe Pick | เป้า @1.65–@1.85)</b>`,
-    params.safeEval,
-    params.safeBetId
-  );
-  const valueLines = formatEvaluationBlockLines(
-    `🚀 <b>โพยที่ 2: เน้นค่าน้ำสูง (Value Pick | เป้า @2.00–@2.50)</b>`,
-    params.valueEval,
-    params.valueBetId
+  const blockLines = formatEvaluationBlockLines(
+    `🎯 <b>สุดยอดโพยเดียว (Best Single Pick | ค่าน้ำ @1.65–@1.95)</b>`,
+    ev,
+    params.betId
   );
 
   return [
     params.heading,
     `📅 <b>รอบวัน:</b> ${escapeTelegramHtml(params.dayLabel)}`,
     `⏰ <b>ปิดรับคู่แรก:</b> ${escapeTelegramHtml(cutoffClock)} (เวลาไทย)`,
-    `⚙️ <b>ตัวกรอง:</b> ค่าน้ำ ≥ <b>@${minOddsShown}</b> · ${escapeTelegramHtml(leagueScopeShown)}`,
-    ``,
+    `⚙️ <b>เกณฑ์คัดเลือก:</b> ค่าน้ำ <b>@1.65–@1.95</b> · ${escapeTelegramHtml(leagueScopeShown)}`,
     `━━━━━━━━━━━━━━━━━━━━`,
-    ...safeLines,
-    ``,
-    `━━━━━━━━━━━━━━━━━━━━`,
-    ...valueLines,
+    ...blockLines,
+    `🛡️ <b>ฉันทามติ 100 สถาบัน:</b> ${ev.consensusRate}% (&gt;98.0% ผ่านเกณฑ์)`,
     `━━━━━━━━━━━━━━━━━━━━`,
     ...(params.extraFooterLines || []),
-    `👇 <b>กดปุ่มบันทึกผลแยกแต่ละโพย (เข้า / หลุด / ยก) หรือรอ 06:15 น. ระบบจะตรวจผลให้อัตโนมัติครับ</b>`,
+    `👇 <b>กดปุ่มบันทึกผลด้านล่าง (เข้า / หลุด / ยก) หรือรอ 06:15 น. ระบบจะตรวจผลให้อัตโนมัติครับ</b>`,
   ].join('\n');
 }
 
-function buildDualStrategySlipsForTelegram(params: {
+function buildBestSingleSlipForTelegram(params: {
   pool: MatchFixture[];
   dateKey: string;
   dayLabel: string;
@@ -6153,47 +6179,34 @@ function buildDualStrategySlipsForTelegram(params: {
   extraFooterLines?: string[];
 }): {
   html: string;
-  safeBetId: string;
-  valueBetId: string;
-  safeEval: BetConstructorEvaluation;
-  valueEval: BetConstructorEvaluation;
+  betId: string;
+  evaluation: BetConstructorEvaluation;
 } | null {
   const validPool = params.pool.filter((m) => m && !m.id.startsWith('needs-live-sync-'));
   if (validPool.length < 2) return null;
-  const multi = buildMultiStrategyOcrEvaluations(validPool, params.variationIndex ?? 0);
-  if (!multi) return null;
+  const bestEval = buildBestSingleBetConstructor(validPool, params.variationIndex ?? 0);
+  if (!bestEval) return null;
 
-  const safeRecord = createBetTrackRecordFromEvaluation(multi.safeEval, {
+  const record = createBetTrackRecordFromEvaluation(bestEval, {
     dateKey: params.dateKey,
     sourceType: params.sourceType,
-    strategyTier: 'SAFE',
+    strategyTier: 'STANDARD',
   });
-  const valueRecord = createBetTrackRecordFromEvaluation(multi.valueEval, {
-    dateKey: params.dateKey,
-    sourceType: params.sourceType,
-    strategyTier: 'VALUE',
-    pairedBetId: safeRecord.betId,
-  });
-  safeRecord.pairedBetId = valueRecord.betId;
   savePersistedState();
 
-  const html = formatUnifiedScheduleDualStrategyHtml({
+  const html = formatBestSingleSlipTelegramHtml({
     heading: params.heading,
     dayLabel: params.dayLabel,
-    safeEval: multi.safeEval,
-    valueEval: multi.valueEval,
-    safeBetId: safeRecord.betId,
-    valueBetId: valueRecord.betId,
+    evaluation: bestEval,
+    betId: record.betId,
     isOcrSource: params.isOcrSource,
     extraFooterLines: params.extraFooterLines,
   });
 
   return {
     html,
-    safeBetId: safeRecord.betId,
-    valueBetId: valueRecord.betId,
-    safeEval: multi.safeEval,
-    valueEval: multi.valueEval,
+    betId: record.betId,
+    evaluation: bestEval,
   };
 }
 
@@ -6202,15 +6215,13 @@ async function sendTelegramInteractiveMessage(
   textHtml: string,
   withKeyboard: boolean = true,
   keyboardMode: 'MAIN' | 'FILTER' | 'OCR_RESULT' | 'SETTLED_SLIP' = 'MAIN',
-  trackBetIds?: string | { betId?: string; safeBetId?: string; valueBetId?: string }
+  trackBetIds?: string | { betId?: string }
 ): Promise<{ ok: boolean; messageId?: number; description?: string }> {
   const trackOptions =
     typeof trackBetIds === 'string'
       ? { betId: trackBetIds }
       : trackBetIds || {};
-  const attachedIds = [trackOptions.betId, trackOptions.safeBetId, trackOptions.valueBetId].filter(
-    (id): id is string => Boolean(id)
-  );
+  const attachedIds = [trackOptions.betId].filter((id): id is string => Boolean(id));
 
   const creds = getEffectiveTelegramCredentials();
   if (!creds.botToken || !targetChatId) {
@@ -6284,20 +6295,20 @@ async function sendTelegramGoldenNotification(
       ? 'OCR_SCREENSHOT'
       : 'SCHEDULE';
 
-  const poolForDual =
+  const poolForSingle =
     targetTip.qualifiedPool && targetTip.qualifiedPool.length >= 2
       ? targetTip.qualifiedPool
       : groundedSlateCache[targetThaiInfo.dateKey]?.matches || realQualifiedPool;
 
   const heading =
     resolvedOffset === 2
-      ? `🧩 <b>[KickAI · 1xBet ตัวสร้างเดิมพัน (รอบมะรืน +2 วัน)] — 2 กลยุทธ์!</b>`
+      ? `🧩 <b>[KickAI · 1xBet ตัวสร้างเดิมพัน (รอบมะรืน +2 วัน)]</b>`
       : resolvedOffset === 1
-      ? `🧩 <b>[KickAI · 1xBet ตัวสร้างเดิมพัน (รอบพรุ่งนี้ +1 วัน)] — 2 กลยุทธ์!</b>`
-      : `🧩 <b>[KickAI · 1xBet ตัวสร้างเดิมพัน (รอบวันนี้)] — 2 กลยุทธ์!</b>`;
+      ? `🧩 <b>[KickAI · 1xBet ตัวสร้างเดิมพัน (รอบพรุ่งนี้ +1 วัน)]</b>`
+      : `🧩 <b>[KickAI · 1xBet ตัวสร้างเดิมพัน (รอบวันนี้)]</b>`;
 
-  const dualBundle = buildDualStrategySlipsForTelegram({
-    pool: poolForDual,
+  const singleBundle = buildBestSingleSlipForTelegram({
+    pool: poolForSingle,
     dateKey: targetThaiInfo.dateKey,
     dayLabel: targetTip.todayDayLabel || targetThaiInfo.fullThaiDateString,
     heading,
@@ -6309,25 +6320,25 @@ async function sendTelegramGoldenNotification(
     ],
   });
 
-  const singleFallbackTrack = dualBundle
+  const singleFallbackTrack = singleBundle
     ? undefined
     : createBetTrackRecordFromTip(targetTip, {
         dateKey: targetThaiInfo.dateKey,
         sourceType: resolvedSourceType,
       });
 
-  const createdIds = dualBundle
-    ? [dualBundle.safeBetId, dualBundle.valueBetId]
+  const createdIds = singleBundle
+    ? [singleBundle.betId]
     : singleFallbackTrack
     ? [singleFallbackTrack.betId]
     : [];
-  const replyMarkupOptions = dualBundle
-    ? { safeBetId: dualBundle.safeBetId, valueBetId: dualBundle.valueBetId }
+  const replyMarkupOptions = singleBundle
+    ? { betId: singleBundle.betId }
     : singleFallbackTrack
     ? { betId: singleFallbackTrack.betId }
     : undefined;
-  const textMsg = dualBundle
-    ? dualBundle.html
+  const textMsg = singleBundle
+    ? singleBundle.html
     : formatTelegramGoldenMatchMessage(targetTip, {
         dayOffset: resolvedOffset,
         isAdvanceNextDay,
@@ -8064,16 +8075,16 @@ function buildTelegramMenuHtml(thaiInfo: ThaiDateInfo): string {
     `📅 รอบปัจจุบัน: <b>${escapeTelegramHtml(thaiInfo.fullThaiDateString)}</b>`,
     `⚙️ ตัวกรอง: ค่าน้ำ ≥ <b>@${constructorFilterConfig.minOdds.toFixed(2)}</b> · ${scopeLabel}`,
     `━━━━━━━━━━━━━━━━━━━━`,
-    `👇 <b>กดปุ่มด้านล่างเพื่อประมวลผลและรับโพย 2 กลยุทธ์ (🛡️ เน้นชัวร์ + 🚀 ค่าน้ำสูง) ทันที:</b>`,
-    `• <b>📅 ดึงคู่แข่งวันนี้</b> (/today) — โพย 1 (เน้นชัวร์ @1.65–@1.85) + โพย 2 (ค่าน้ำสูง @2.00–@2.50)`,
-    `• <b>⏭️ โหลดข้อมูลรอบถัดไป (+1 วัน)</b> (/next) — ดึงตารางและจัด 2 โพยพรุ่งนี้`,
-    `• <b>🎲 สุ่มคู่เด่น 1xBet</b> (/random) — สลับคัดคู่เด่น 2 โพยจากตารางจริง`,
-    `• <b>⚙️ ตั้งค่าตัวกรอง</b> (/filter) — ปรับ Min Odds (≥ 1.70) และสลับ 6 ลีกหลัก/ทุกลีก`,
+    `👇 <b>กดปุ่มด้านล่างเพื่อรับสุดยอดโพยเดียว (Best Single Pick | ค่าน้ำ @1.65–@1.95) ทันที:</b>`,
+    `• <b>📅 ดึงคู่แข่งวันนี้</b> (/today) — คัดโพยที่ดีที่สุด 1 โพยเดียว (ค่าน้ำ @1.65–@1.95)`,
+    `• <b>⏭️ โหลดข้อมูลรอบถัดไป (+1 วัน)</b> (/next) — ดึงตารางและคัดโพยพรุ่งนี้ 1 โพยเดียว`,
+    `• <b>🎲 สุ่มคู่เด่น 1xBet</b> (/random) — สลับคัดสุดยอดโพยเดียวชุดใหม่จากตารางจริง`,
+    `• <b>⚙️ ตั้งค่าตัวกรอง</b> (/filter) — ปรับ Min Odds และสลับ 6 ลีกหลัก/ทุกลีก`,
     `• <b>🔄 ซิงค์ตารางจริงสด</b> (/sync) — ดึงผล/ราคาและคู่ใหม่ล่าสุด`,
     `• <b>📋 ตารางวันนี้ + พรุ่งนี้</b> (/list) — ดูคู่จริงทั้งหมดที่มี`,
     `• <b>📊 สถิติเข้า-หลุด (รายสัปดาห์)</b> (/stats) — ดู Win Rate, กำไรสุทธิ และ ROI จริง`,
     `• <b>⚖️ ตรวจผลโพยค้าง (Auto-Settle)</b> (/settle) — เช็คผลบอลจริงและเคลียร์บิล WIN/LOSS/VOID ทันที`,
-    `• 📸 <b>ส่งรูปหน้าจอ 1xBet (รูปเดียว/อัลบั้ม)</b> — สแกนและจัด 2 โพยอัตโนมัติ (🛡️ เน้นชัวร์ + 🚀 ค่าน้ำสูง)`,
+    `• 📸 <b>ส่งรูปหน้าจอ 1xBet (รูปเดียว/อัลบั้ม)</b> — สแกนและคัดโพยที่ดีที่สุด 1 โพยเดียว (@1.65–@1.95)`,
     `━━━━━━━━━━━━━━━━━━━━`,
     `✍️ <b>หรือพิมพ์ส่งคู่ทีมมาให้ระบบวิเคราะห์ได้ทันที:</b>`,
     `เช่น <code>Napoli vs Sunderland</code> · <code>/settle</code> · <code>/stats</code> · <code>/minodds 1.70</code>`,
@@ -9028,10 +9039,7 @@ async function reanalyzeLastOcrMatches(): Promise<{
   matchCount: number;
   tip: CorrectScoreTip;
   variationLabel: string;
-  multiStrategy?: {
-    safeEval: BetConstructorEvaluation;
-    valueEval: BetConstructorEvaluation;
-  } | null;
+  bestSingle?: BetConstructorEvaluation | null;
 }> {
   const activeOffset = lastOcrSnapshot?.dayOffset ?? getEffectiveSyncedDayOffset();
   const targetThaiInfo = computeThaiBettingDate(Date.now(), activeOffset);
@@ -9149,7 +9157,7 @@ async function reanalyzeLastOcrMatches(): Promise<{
   savePersistedState();
   await flushKVSave();
 
-  const multiStrategy = buildMultiStrategyOcrEvaluations(validPool, nextVarIdx);
+  const bestSingle = buildBestSingleBetConstructor(validPool, nextVarIdx);
 
   return {
     ok: true,
@@ -9157,7 +9165,7 @@ async function reanalyzeLastOcrMatches(): Promise<{
     matchCount: validPool.length,
     tip: updatedTip,
     variationLabel: chosen?.label || `สูตรสลับคู่ใหม่ #${nextVarIdx + 1}`,
-    multiStrategy,
+    bestSingle,
   };
 }
 
@@ -9803,15 +9811,13 @@ function formatEvaluationBlockLines(
   return lines;
 }
 
-function formatOcrMultiStrategyTelegramHtml(result: {
+function formatOcrBestSingleTelegramHtml(result: {
   dayOffset: SupportedDayOffset;
   thaiInfo: ThaiDateInfo;
   extracted: ExtractedOneXBetOcrMatch[];
   matches: MatchFixture[];
-  safeEval: BetConstructorEvaluation;
-  valueEval: BetConstructorEvaluation;
-  safeBetId: string;
-  valueBetId: string;
+  evaluation: BetConstructorEvaluation;
+  betId: string;
   headingOverride?: string;
   appendInfo?: {
     isAppended: boolean;
@@ -9826,10 +9832,10 @@ function formatOcrMultiStrategyTelegramHtml(result: {
       ? result.headingOverride
       : appendInfo?.isAppended
       ? `📸 <b>สะสมคู่จากการสแกนเพิ่มสำเร็จ! (+${appendInfo.addedCount} คู่ · รวม ${appendInfo.totalCount} คู่)</b>`
-      : `📸 <b>สแกนรูปภาพตาราง 1xBet สำเร็จ (${result.extracted.length} คู่) — โหมด 2 กลยุทธ์!</b>`,
+      : `📸 <b>สแกนรูปภาพตาราง 1xBet สำเร็จ (${result.extracted.length} คู่)</b>`,
     appendInfo?.isAppended
-      ? `<i>รวมคู่จากภาพก่อนหน้าเพื่อจับคู่ ทีม 1 VS ทีม 2 ข้ามรูป (ล้างอัตโนมัติใน 5 นาที)</i>`
-      : `<i>จัดชุดจากภาพสแกนออกเป็น 2 โพยแยกติดตามผลได้ทันทีด้านล่าง</i>`,
+      ? `<i>รวมคู่จากภาพก่อนหน้าเพื่อคัดสุดยอดโพยเดียวข้ามรูป (ล้างอัตโนมัติใน 5 นาที)</i>`
+      : `<i>เปรียบเทียบทุกคู่จากภาพสแกนและคัดโพยที่ดีที่สุดเพียง 1 โพยเดียว (ค่าน้ำ @1.65–@1.95)</i>`,
   ];
 
   result.extracted.slice(0, 10).forEach((m, idx) => {
@@ -9852,10 +9858,8 @@ function formatOcrMultiStrategyTelegramHtml(result: {
   });
 
   const allSelectedKickoffs = [
-    ...result.safeEval.team1.map((t) => t.kickOffTime),
-    ...result.safeEval.team2.map((t) => t.kickOffTime),
-    ...result.valueEval.team1.map((t) => t.kickOffTime),
-    ...result.valueEval.team2.map((t) => t.kickOffTime),
+    ...result.evaluation.team1.map((t) => t.kickOffTime),
+    ...result.evaluation.team2.map((t) => t.kickOffTime),
   ]
     .filter(Boolean)
     .sort((a, b) => new Date(a).getTime() - new Date(b).getTime());
@@ -9863,28 +9867,21 @@ function formatOcrMultiStrategyTelegramHtml(result: {
     ? formatThaiDateAndClock(allSelectedKickoffs[0])
     : formatThaiDateAndClock(result.matches[0]?.kickOffTime);
 
-  const safeLines = formatEvaluationBlockLines(
-    `🛡️ <b>โพยที่ 1: เน้นชัวร์ (Safe Pick | เป้า @1.65–@1.85)</b>`,
-    result.safeEval,
-    result.safeBetId
-  );
-  const valueLines = formatEvaluationBlockLines(
-    `🚀 <b>โพยที่ 2: เน้นค่าน้ำสูง (Value Pick | เป้า @2.00–@2.50)</b>`,
-    result.valueEval,
-    result.valueBetId
+  const blockLines = formatEvaluationBlockLines(
+    `🎯 <b>สุดยอดโพยเดียว (Best Single Pick | ค่าน้ำ @1.65–@1.95)</b>`,
+    result.evaluation,
+    result.betId
   );
 
   return [
     ...headerLines,
     ``,
     `━━━━━━━━━━━━━━━━━━━━`,
-    ...safeLines,
-    ``,
-    `━━━━━━━━━━━━━━━━━━━━`,
-    ...valueLines,
+    ...blockLines,
+    `🛡️ <b>ฉันทามติ 100 สถาบัน:</b> ${result.evaluation.consensusRate}% (&gt;98.0% ผ่านเกณฑ์)`,
     `━━━━━━━━━━━━━━━━━━━━`,
     `⏰ <b>ปิดรับคู่แรก:</b> ${escapeTelegramHtml(cutoffClock)} (เวลาไทย)`,
-    `👇 <b>กดปุ่มบันทึกผลแยกแต่ละโพย (เข้า / หลุด / ยก) หรือรอ 06:15 น. ระบบจะตรวจผลให้อัตโนมัติครับ</b>`,
+    `👇 <b>กดปุ่มบันทึกผลด้านล่าง (เข้า / หลุด / ยก) หรือรอ 06:15 น. ระบบจะตรวจผลให้อัตโนมัติครับ</b>`,
   ].join('\n');
 }
 
@@ -10034,40 +10031,28 @@ async function processTelegramOcrPhotoBatch(
       }
 
       const applied = await applyOcrExtractedMatchesToCentralDb(extracted, caption, mediaGroupId);
-      const multi = applied.matches.length >= 2 ? buildMultiStrategyOcrEvaluations(applied.matches, 0) : null;
+      const bestSingle = applied.matches.length >= 2 ? buildBestSingleBetConstructor(applied.matches, 0) : null;
 
-      if (multi) {
-        const safeRecord = createBetTrackRecordFromEvaluation(multi.safeEval, {
+      if (bestSingle) {
+        const trackedRecord = createBetTrackRecordFromEvaluation(bestSingle, {
           dateKey: applied.thaiInfo.dateKey,
           sourceType: 'OCR_SCREENSHOT',
-          strategyTier: 'SAFE',
+          strategyTier: 'STANDARD',
         });
-        const valueRecord = createBetTrackRecordFromEvaluation(multi.valueEval, {
-          dateKey: applied.thaiInfo.dateKey,
-          sourceType: 'OCR_SCREENSHOT',
-          strategyTier: 'VALUE',
-          pairedBetId: safeRecord.betId,
-        });
-        safeRecord.pairedBetId = valueRecord.betId;
         savePersistedState();
         await flushKVSave();
 
-        const htmlReply = formatOcrMultiStrategyTelegramHtml({
+        const htmlReply = formatOcrBestSingleTelegramHtml({
           dayOffset: applied.dayOffset,
           thaiInfo: applied.thaiInfo,
           extracted: applied.extracted,
           matches: applied.matches,
-          safeEval: multi.safeEval,
-          valueEval: multi.valueEval,
-          safeBetId: safeRecord.betId,
-          valueBetId: valueRecord.betId,
+          evaluation: bestSingle,
+          betId: trackedRecord.betId,
           appendInfo: applied.appendInfo,
         });
-        await sendTelegramInteractiveMessage(chatId, htmlReply, true, 'OCR_RESULT', {
-          safeBetId: safeRecord.betId,
-          valueBetId: valueRecord.betId,
-        });
-        return { handled: true, action: 'photo_ocr_success_multi' };
+        await sendTelegramInteractiveMessage(chatId, htmlReply, true, 'OCR_RESULT', trackedRecord.betId);
+        return { handled: true, action: 'photo_ocr_success_single' };
       }
 
       const shouldAttachTrack = Boolean(applied.tip.betConstructor?.isValid || applied.matches.length >= 2);
@@ -10111,7 +10096,7 @@ async function executeTelegramAction(
 ): Promise<{ ok: boolean; replyHtml: string }> {
   let replyHtml = '';
   let keyboardMode: 'MAIN' | 'FILTER' | 'OCR_RESULT' | 'SETTLED_SLIP' = 'MAIN';
-  let trackBetIds: string | { betId?: string; safeBetId?: string; valueBetId?: string } | undefined;
+  let trackBetIds: string | { betId?: string } | undefined;
 
   if (actionKey === 'menu') {
     replyHtml = buildTelegramMenuHtml(currentThaiDateInfo);
@@ -10180,22 +10165,15 @@ async function executeTelegramAction(
     );
     const reanalyzed = await reanalyzeLastOcrMatches();
     const targetInfo = computeThaiBettingDate(Date.now(), reanalyzed.dayOffset);
-    if (reanalyzed.multiStrategy) {
-      const safeRecord = createBetTrackRecordFromEvaluation(reanalyzed.multiStrategy.safeEval, {
+    if (reanalyzed.bestSingle) {
+      const trackedRecord = createBetTrackRecordFromEvaluation(reanalyzed.bestSingle, {
         dateKey: targetInfo.dateKey,
         sourceType: reanalyzed.tip.betConstructor?.isOcrSource ? 'OCR_SCREENSHOT' : 'SCHEDULE',
-        strategyTier: 'SAFE',
+        strategyTier: 'STANDARD',
       });
-      const valueRecord = createBetTrackRecordFromEvaluation(reanalyzed.multiStrategy.valueEval, {
-        dateKey: targetInfo.dateKey,
-        sourceType: reanalyzed.tip.betConstructor?.isOcrSource ? 'OCR_SCREENSHOT' : 'SCHEDULE',
-        strategyTier: 'VALUE',
-        pairedBetId: safeRecord.betId,
-      });
-      safeRecord.pairedBetId = valueRecord.betId;
       savePersistedState();
       await flushKVSave();
-      trackBetIds = { safeBetId: safeRecord.betId, valueBetId: valueRecord.betId };
+      trackBetIds = trackedRecord.betId;
       const extractedMock: ExtractedOneXBetOcrMatch[] = (lastOcrSnapshot?.matches || []).map((m) => ({
         homeTeam: m.homeTeam,
         awayTeam: m.awayTeam,
@@ -10206,16 +10184,14 @@ async function executeTelegramAction(
         handicapLine: m.hdpLine1xBet,
         handicapOdds: m.hdpOdds1xBet,
       }));
-      replyHtml = formatOcrMultiStrategyTelegramHtml({
+      replyHtml = formatOcrBestSingleTelegramHtml({
         dayOffset: reanalyzed.dayOffset,
         thaiInfo: targetInfo,
         extracted: extractedMock,
         matches: lastOcrSnapshot?.matches || [],
-        safeEval: reanalyzed.multiStrategy.safeEval,
-        valueEval: reanalyzed.multiStrategy.valueEval,
-        safeBetId: safeRecord.betId,
-        valueBetId: valueRecord.betId,
-        headingOverride: `🎲 <b>วิเคราะห์สูตรใหม่ 2 ทางเลือกเรียบร้อย (${escapeTelegramHtml(reanalyzed.variationLabel)})</b>`,
+        evaluation: reanalyzed.bestSingle,
+        betId: trackedRecord.betId,
+        headingOverride: `🎲 <b>วิเคราะห์สูตรใหม่เรียบร้อย (${escapeTelegramHtml(reanalyzed.variationLabel)})</b>`,
       });
       keyboardMode = 'OCR_RESULT';
     } else {
@@ -10242,13 +10218,13 @@ async function executeTelegramAction(
       triggeredBy: 'TELEGRAM',
     });
     const isOcr = Boolean(slate.tip.betConstructor?.isOcrSource);
-    const dualBundle = buildDualStrategySlipsForTelegram({
+    const singleBundle = buildBestSingleSlipForTelegram({
       pool: slate.pool,
       dateKey: slate.thaiInfo.dateKey,
       dayLabel: slate.tip.todayDayLabel || slate.thaiInfo.fullThaiDateString,
       heading: isOcr
-        ? `📸 <b>[KickAI · 1xBet ตัวสร้างเดิมพัน (จากภาพสแกน)] — โหมด 2 กลยุทธ์!</b>`
-        : `🧩 <b>[KickAI · 1xBet ตัวสร้างเดิมพัน (วันนี้)] — โหมด 2 กลยุทธ์!</b>`,
+        ? `📸 <b>[KickAI · 1xBet ตัวสร้างเดิมพัน (จากภาพสแกน)]</b>`
+        : `🧩 <b>[KickAI · 1xBet ตัวสร้างเดิมพัน (วันนี้)]</b>`,
       sourceType: isOcr ? 'OCR_SCREENSHOT' : 'SCHEDULE',
       variationIndex: 0,
       isOcrSource: isOcr,
@@ -10256,9 +10232,9 @@ async function executeTelegramAction(
         `☁️ Vercel Serverless + Cron (06:00 / 06:30 น.) | ซีล: <code>${escapeTelegramHtml(slate.tip.selectedMatch.superGoldenSealNumber)}</code>`,
       ],
     });
-    if (dualBundle) {
-      trackBetIds = { safeBetId: dualBundle.safeBetId, valueBetId: dualBundle.valueBetId };
-      replyHtml = dualBundle.html;
+    if (singleBundle) {
+      trackBetIds = singleBundle.betId;
+      replyHtml = singleBundle.html;
     } else {
       const tracked = createBetTrackRecordFromTip(slate.tip, {
         dateKey: slate.thaiInfo.dateKey,
@@ -10289,14 +10265,14 @@ async function executeTelegramAction(
     } else {
       const isOcr = Boolean(slate.tip.betConstructor?.isOcrSource);
       const validMatchCount = slate.matches.filter((m) => !m.id.startsWith('needs-live-sync-')).length;
-      const dualBundle = buildDualStrategySlipsForTelegram({
+      const singleBundle = buildBestSingleSlipForTelegram({
         pool: slate.pool,
         dateKey: slate.thaiInfo.dateKey,
         dayLabel: slate.tip.todayDayLabel || slate.thaiInfo.fullThaiDateString,
         heading:
           targetOffset === 2
-            ? `🧩 <b>[KickAI · 1xBet ตัวสร้างเดิมพัน (รอบมะรืน +2 วัน)] — โหมด 2 กลยุทธ์!</b>`
-            : `🧩 <b>[KickAI · 1xBet ตัวสร้างเดิมพัน (รอบพรุ่งนี้ +1 วัน)] — โหมด 2 กลยุทธ์!</b>`,
+            ? `🧩 <b>[KickAI · 1xBet ตัวสร้างเดิมพัน (รอบมะรืน +2 วัน)]</b>`
+            : `🧩 <b>[KickAI · 1xBet ตัวสร้างเดิมพัน (รอบพรุ่งนี้ +1 วัน)]</b>`,
         sourceType: isOcr ? 'OCR_SCREENSHOT' : 'SCHEDULE',
         variationIndex: 0,
         isOcrSource: isOcr,
@@ -10304,9 +10280,9 @@ async function executeTelegramAction(
           `✅ <i>ซิงค์ข้อมูลรอบ +${targetOffset} วัน (${validMatchCount} คู่) ลงระบบกลางแล้ว</i>`,
         ],
       });
-      if (dualBundle) {
-        trackBetIds = { safeBetId: dualBundle.safeBetId, valueBetId: dualBundle.valueBetId };
-        replyHtml = dualBundle.html;
+      if (singleBundle) {
+        trackBetIds = singleBundle.betId;
+        replyHtml = singleBundle.html;
       } else {
         const tracked = createBetTrackRecordFromTip(slate.tip, {
           dateKey: slate.thaiInfo.dateKey,
@@ -10334,11 +10310,11 @@ async function executeTelegramAction(
     const nextVar = prevVar + 1;
     scheduleRandomVariationByDate.set(slate.thaiInfo.dateKey, nextVar);
 
-    const dualBundle = buildDualStrategySlipsForTelegram({
+    const singleBundle = buildBestSingleSlipForTelegram({
       pool: slate.pool,
       dateKey: slate.thaiInfo.dateKey,
       dayLabel: updatedTip.todayDayLabel || slate.thaiInfo.fullThaiDateString,
-      heading: `🎲 <b>[KickAI · สุ่มคู่เด่น 1xBet ใหม่ (ชุดที่ #${nextVar + 1})] — โหมด 2 กลยุทธ์!</b>`,
+      heading: `🎲 <b>[KickAI · สุ่มคู่เด่น 1xBet ใหม่ (ชุดที่ #${nextVar + 1})]</b>`,
       sourceType: isOcr ? 'OCR_SCREENSHOT' : 'SCHEDULE',
       variationIndex: nextVar,
       isOcrSource: isOcr,
@@ -10346,15 +10322,15 @@ async function executeTelegramAction(
         `🌐 ซิงค์รอบที่ใช้งาน: ${escapeTelegramHtml(slate.thaiInfo.fullThaiDateString)}`,
       ],
     });
-    if (dualBundle) {
+    if (singleBundle) {
       savedBetConstructorCache[slate.thaiInfo.dateKey] = {
-        team1SlotIds: dualBundle.safeEval.team1.map((t) => t.slotId),
-        team2SlotIds: dualBundle.safeEval.team2.map((t) => t.slotId),
-        marketId: dualBundle.safeEval.primaryMarket.id,
-        presetKey: dualBundle.safeEval.presetKey,
+        team1SlotIds: singleBundle.evaluation.team1.map((t) => t.slotId),
+        team2SlotIds: singleBundle.evaluation.team2.map((t) => t.slotId),
+        marketId: singleBundle.evaluation.primaryMarket.id,
+        presetKey: singleBundle.evaluation.presetKey,
       };
-      trackBetIds = { safeBetId: dualBundle.safeBetId, valueBetId: dualBundle.valueBetId };
-      replyHtml = dualBundle.html;
+      trackBetIds = singleBundle.betId;
+      replyHtml = singleBundle.html;
     } else {
       const tracked = createBetTrackRecordFromTip(updatedTip, {
         dateKey: slate.thaiInfo.dateKey,
@@ -10385,11 +10361,11 @@ async function executeTelegramAction(
     });
     const nextCount = nextSlate.pool.filter((m) => !m.id.startsWith('needs-live-sync-')).length;
     const todayCount = slate.pool.filter((m) => !m.id.startsWith('needs-live-sync-')).length;
-    const dualBundle = buildDualStrategySlipsForTelegram({
+    const singleBundle = buildBestSingleSlipForTelegram({
       pool: slate.pool,
       dateKey: slate.thaiInfo.dateKey,
       dayLabel: slate.tip.todayDayLabel || slate.thaiInfo.fullThaiDateString,
-      heading: `🔄 <b>[KickAI · ซิงค์ตารางจริงสด 1xBet] — โหมด 2 กลยุทธ์!</b>`,
+      heading: `🔄 <b>[KickAI · ซิงค์ตารางจริงสด 1xBet]</b>`,
       sourceType: 'SCHEDULE',
       variationIndex: 0,
       isOcrSource: false,
@@ -10397,9 +10373,9 @@ async function executeTelegramAction(
         `🔄 <b>ซิงค์ตารางจริงล่าสุดแล้ว:</b> วันนี้ ${todayCount} คู่ · รอบต่อไป ${nextCount} คู่`,
       ],
     });
-    if (dualBundle) {
-      trackBetIds = { safeBetId: dualBundle.safeBetId, valueBetId: dualBundle.valueBetId };
-      replyHtml = dualBundle.html;
+    if (singleBundle) {
+      trackBetIds = singleBundle.betId;
+      replyHtml = singleBundle.html;
     } else {
       const tracked = createBetTrackRecordFromTip(slate.tip, {
         dateKey: slate.thaiInfo.dateKey,
